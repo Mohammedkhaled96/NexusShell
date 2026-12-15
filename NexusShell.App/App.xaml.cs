@@ -89,8 +89,7 @@ namespace NexusShell.App
             })
             .AddStandardResilienceHandler();
             services.AddSingleton<IApiTesterService, ApiTesterService>();
-            
-            services.AddSingleton<IOutputHistoryService, OutputHistoryService>();
+
             services.AddSingleton<INotificationService, NotificationService>();
             services.AddSingleton<ISoundService, SoundService>();
 

@@ -10,6 +10,9 @@ namespace NexusShell.App.Interfaces
 
         /// <summary>
         /// Translates a natural-language user request into a shell command.
+        /// Throws <c>NexusShell.App.Services.AIServiceException</c>, with a message for the
+        /// user, when no command could be generated, so that an error text never lands in
+        /// the command box.
         /// </summary>
         Task<string> GetCommandFromNaturalLanguageAsync(string userRequest, string systemContext, CancellationToken ct = default);
 

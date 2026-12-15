@@ -17,8 +17,11 @@ namespace NexusShell.App.Views
     /// </summary>
     public partial class TerminalView : UserControl
     {
-        // C# → JS (first char): 'o' output, 'c' command-start, 'x' system, 'k' clear, 's' shell.
-        // JS → C# (first char): 'R' ready, 'f' focus input.
+        // C# → JS (first char): 'o' output, 'c' command-start, 'e' command-end, 'x' system,
+        //                       'k' clear ("kreset" when a new session replaces the old one),
+        //                       's' shell, 'i' interactive prompt, 'F' open the Find bar.
+        // JS → C# (first char): 'R' ready, 'r' grid size ("r<cols>x<rows>"), 'f' focus input,
+        //                       'a' announce, 'd' prompt detected, 'i' prompt result.
         private TerminalTabViewModel? _vm;
         private bool _coreReady;          // CoreWebView2 created
         private bool _pageReady;          // page reported 'R'
@@ -38,6 +41,9 @@ namespace NexusShell.App.Views
             if (e.Key == Key.F6 || e.Key == Key.Escape || (e.Key == Key.Tab && (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift))
             {
                 e.Handled = true;
+                // WebView2 hands Escape to WPF, so the page never sees it: close the
+                // Find bar from here, or it stays open after focus has left it.
+                if (e.Key == Key.Escape) PostRaw("Fclose");
                 var window = Window.GetWindow(this) as MainWindow ?? Application.Current.MainWindow as MainWindow;
                 window?.FocusCommandInput();
             }
@@ -101,11 +107,19 @@ namespace NexusShell.App.Views
                 oldVm.CommandStarted -= OnCommandStarted;
                 oldVm.CommandCompleted -= OnCommandCompleted;
                 oldVm.ClearScreenRequested -= OnClearScreen;
+                oldVm.RendererActionRequested -= OnRendererActionRequested;
                 oldVm.InteractiveScreenService.ShowPromptRequested -= OnShowPromptRequested;
             }
 
             if (e.NewValue is TerminalTabViewModel vm)
             {
+                // WPF reuses this view when the tab is replaced (Shell menu, new tab).
+                // The new session's console starts on an empty screen, so the renderer
+                // must too; otherwise the old session's blocks stay on screen and its
+                // hidden terminal no longer matches the new console's cursor.
+                if (e.OldValue is TerminalTabViewModel && _coreReady)
+                    PostRaw("kreset");
+
                 _vm = vm;
                 lock (_pendingLock) { _pending.Clear(); }
 
@@ -121,6 +135,7 @@ namespace NexusShell.App.Views
                 vm.CommandStarted += OnCommandStarted;
                 vm.CommandCompleted += OnCommandCompleted;
                 vm.ClearScreenRequested += OnClearScreen;
+                vm.RendererActionRequested += OnRendererActionRequested;
                 vm.InteractiveScreenService.ShowPromptRequested += OnShowPromptRequested;
 
                 if (_coreReady && WebTerminal.CoreWebView2 != null)
@@ -165,6 +180,53 @@ namespace NexusShell.App.Views
 
         private void OnClearScreen() => PostRaw("k");
 
+        private async void OnRendererActionRequested(NexusShell.App.Models.RendererAction action)
+        {
+            if (!_coreReady || WebTerminal.CoreWebView2 == null) return;
+            try
+            {
+                switch (action)
+                {
+                    case NexusShell.App.Models.RendererAction.Find:
+                        // Keyboard focus must be inside the WebView before the page can
+                        // focus its search box.
+                        WebTerminal.Focus();
+                        PostRaw("F");
+                        break;
+
+                    case NexusShell.App.Models.RendererAction.CloseFind:
+                        PostRaw("Fclose");
+                        break;
+
+                    case NexusShell.App.Models.RendererAction.CopyLatestOutput:
+                        string json = await WebTerminal.CoreWebView2.ExecuteScriptAsync(
+                            "window.__nexusLatestOutput ? window.__nexusLatestOutput() : ''");
+                        string text = System.Text.Json.JsonSerializer.Deserialize<string>(json) ?? string.Empty;
+                        if (text.Length == 0)
+                        {
+                            NexusShell.App.Services.ScreenReaderAnnouncer.Speak("No output to copy.");
+                            break;
+                        }
+                        Clipboard.SetText(text);
+                        NexusShell.App.Services.ScreenReaderAnnouncer.Speak("Output copied to clipboard.");
+                        break;
+
+                    case NexusShell.App.Models.RendererAction.PreviousBlock:
+                    case NexusShell.App.Models.RendererAction.NextBlock:
+                        int delta = action == NexusShell.App.Models.RendererAction.PreviousBlock ? -1 : 1;
+                        WebTerminal.Focus();
+                        await WebTerminal.CoreWebView2.ExecuteScriptAsync(
+                            "window.__nexusFocusBlock && window.__nexusFocusBlock(" + delta + ")");
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                // Clipboard locked by another program, page not ready, and the like.
+                Serilog.Log.Warning(ex, "Renderer action {Action} failed", action);
+            }
+        }
+
         private void Post(char kind, string body) => PostRaw(kind + body);
 
         private void PostRaw(string message)
@@ -187,6 +249,11 @@ namespace NexusShell.App.Views
 
             if (msg[0] == 'R')   // page ready → flush buffered output
                 FlushPending();
+            else if (msg[0] == 'r')   // renderer measured its grid → resize ConPTY to match
+            {
+                if (TryParseGrid(msg, out int cols, out int rows))
+                    _vm?.Resize(cols, rows);
+            }
             else if (msg[0] == 'a') // Real-time TUI item announcement
             {
                 var payload = msg.Substring(1);
@@ -235,7 +302,6 @@ namespace NexusShell.App.Views
 
             try
             {
-                Serilog.Log.Information($"[DEBUG] TerminalView serializing prompt for: {config.Title}");
                 var dto = new
                 {
                     title = config.Title,
@@ -287,13 +353,12 @@ namespace NexusShell.App.Views
                     options = dto.options
                 };
 
+                // The payload (title, options) is terminal content: never log it.
                 string json = System.Text.Json.JsonSerializer.Serialize(finalDto);
-                Serilog.Log.Information($"[DEBUG] TerminalView sending json: {json}");
                 PostRaw("i" + json);
 
                 // Focus WebView2 immediately
                 WebTerminal.Focus();
-                Serilog.Log.Information("[DEBUG] TerminalView focused WebView2.");
             }
             catch (Exception ex)
             {
@@ -312,6 +377,30 @@ namespace NexusShell.App.Views
             _pageReady = true;
             if (buffered.Length > 0)
                 Post('o', buffered);
+
+            // Ask the renderer to report its grid again, so a size it measured before
+            // this view model was attached is not lost.
+            try
+            {
+                _ = WebTerminal.CoreWebView2?.ExecuteScriptAsync(
+                    "window.__nexusReportGrid && window.__nexusReportGrid();");
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
+            {
+                // The WebView is closing (or already closed): there is no grid to report.
+            }
+        }
+
+        // "r<cols>x<rows>" → (cols, rows). Malformed messages are ignored.
+        private static bool TryParseGrid(string msg, out int cols, out int rows)
+        {
+            cols = rows = 0;
+            int x = msg.IndexOf('x', 1);
+            return x > 1
+                && int.TryParse(msg.AsSpan(1, x - 1), System.Globalization.NumberStyles.None,
+                                System.Globalization.CultureInfo.InvariantCulture, out cols)
+                && int.TryParse(msg.AsSpan(x + 1), System.Globalization.NumberStyles.None,
+                                System.Globalization.CultureInfo.InvariantCulture, out rows);
         }
     }
 }

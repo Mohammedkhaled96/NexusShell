@@ -66,10 +66,8 @@ namespace NexusShell.App.Services
             InteractiveAudioPlayer.PlayOpen();
             _vm.IsVisible = true;
             ActiveStateChanged?.Invoke(this, true);
-            
-            Serilog.Log.Information($"[DEBUG] InteractiveScreenService raising ShowPromptRequested event for: {config.Title}");
+
             ShowPromptRequested?.Invoke(config);
-            Serilog.Log.Information("[DEBUG] InteractiveScreenService ShowPromptRequested event raised.");
 
             // Await the user's decision.
             return await _tcs.Task;
@@ -79,7 +77,6 @@ namespace NexusShell.App.Services
 
         public void ResolvePrompt(string jsonResult)
         {
-            Serilog.Log.Information($"[DEBUG] InteractiveScreenService.ResolvePrompt called with: {jsonResult}");
             if (!Application.Current.Dispatcher.CheckAccess())
             {
                 Application.Current.Dispatcher.Invoke(() => ResolvePrompt(jsonResult));
@@ -129,7 +126,8 @@ namespace NexusShell.App.Services
             }
             catch (Exception ex)
             {
-                Serilog.Log.Error(ex, "Failed to resolve interactive prompt from JSON: " + jsonResult);
+                // Log the failure, not the payload: it comes from the prompt overlay.
+                Serilog.Log.Error(ex, "Failed to resolve interactive prompt result ({Length} chars).", jsonResult.Length);
                 CloseWith(InteractiveScreenResult.Cancelled());
             }
         }

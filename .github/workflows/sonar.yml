@@ -1,0 +1,118 @@
+name: Sonar
+
+# SonarQube Cloud analysis with test coverage. Opt-in: the job is skipped (and stays
+# green) until the repository has the SONAR_TOKEN secret and the SONAR_ORGANIZATION
+# and SONAR_PROJECT_KEY variables. Setup: docs/agents/sonarqube.md.
+
+on:
+  push:
+    branches: [NexusShell_master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  analyze:
+    name: SonarQube Cloud
+    runs-on: windows-latest
+    steps:
+      # Secrets are not passed to pull requests from forks, so those skip as well.
+      - name: Check configuration
+        id: config
+        shell: pwsh
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+        run: |
+          if ($env:SONAR_TOKEN -and $env:SONAR_ORGANIZATION -and $env:SONAR_PROJECT_KEY) {
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'enabled=true'
+          } else {
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'enabled=false'
+            Write-Host '::notice::Sonar analysis skipped: set the SONAR_TOKEN secret and the SONAR_ORGANIZATION and SONAR_PROJECT_KEY variables (docs/agents/sonarqube.md).'
+          }
+
+      - name: Checkout
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # full history: Sonar needs it to tell new code from old
+
+      - name: Setup .NET 10
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Setup Java 17 (Sonar scanner)
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: 17
+
+      - name: Cache Sonar packages
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~\sonar\cache
+          key: ${{ runner.os }}-sonar
+          restore-keys: ${{ runner.os }}-sonar
+
+      - name: Install scanner and coverage tools
+        if: steps.config.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          dotnet tool update dotnet-sonarscanner --tool-path .\.sonar\scanner
+          dotnet tool update dotnet-coverage --tool-path .\.sonar\coverage
+
+      - name: Restore (locked)
+        if: steps.config.outputs.enabled == 'true'
+        run: dotnet restore NexusShell.sln --locked-mode
+
+      # The WPF app is excluded from coverage (it has no automated UI tests); coverage
+      # is measured on NexusShell.Core. xterm.js is third-party and not analysed.
+      - name: Begin analysis
+        if: steps.config.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+        run: >
+          .\.sonar\scanner\dotnet-sonarscanner begin
+          /k:"$env:SONAR_PROJECT_KEY"
+          /o:"$env:SONAR_ORGANIZATION"
+          /d:sonar.token="$env:SONAR_TOKEN"
+          /d:sonar.host.url="https://sonarcloud.io"
+          /d:sonar.cs.vscoveragexml.reportsPaths="coverage.xml"
+          /d:sonar.exclusions="**/WebTerminal/xterm.js,**/bin/**,**/obj/**"
+          /d:sonar.coverage.exclusions="NexusShell.App/**,NexusShell.Tests/**"
+          /d:sonar.qualitygate.wait=true
+
+      - name: Build
+        if: steps.config.outputs.enabled == 'true'
+        run: dotnet build NexusShell.sln -c Release --no-restore --no-incremental
+
+      - name: Test with coverage
+        if: steps.config.outputs.enabled == 'true'
+        shell: pwsh
+        run: .\.sonar\coverage\dotnet-coverage collect "dotnet test NexusShell.sln -c Release --no-build" -f xml -o coverage.xml
+
+      - name: End analysis (waits for the quality gate)
+        if: steps.config.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: .\.sonar\scanner\dotnet-sonarscanner end /d:sonar.token="$env:SONAR_TOKEN"

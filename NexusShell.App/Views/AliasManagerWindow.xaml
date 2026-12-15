@@ -66,9 +66,10 @@
             </ListBox>
         </DockPanel>
 
-        <!-- Right Panel: Edit Form -->
-        <StackPanel Grid.Column="1"
-                    IsEnabled="{Binding SelectedAlias, Converter={StaticResource NullToBoolConverter}}">
+        <!-- Right Panel: Edit Form (fields need a selection; Save is always available,
+             so deleting every alias can still be saved) -->
+        <StackPanel Grid.Column="1">
+          <StackPanel IsEnabled="{Binding SelectedAlias, Converter={StaticResource NullToBoolConverter}}">
 
             <TextBlock x:Name="TriggerLabel" Text="Trigger (short command you type):"
                        Foreground="#CCCCCC" Margin="0,0,0,4"/>
@@ -87,6 +88,7 @@
                      BorderBrush="#555555" BorderThickness="1" TabIndex="5"
                      AutomationProperties.LabeledBy="{Binding ElementName=CmdLabel}"
                      AutomationProperties.HelpText="Full shell command that this alias will execute when triggered"/>
+          </StackPanel>
 
             <Button Content="_Save All" Command="{Binding SaveCommand}"
                     Style="{StaticResource DarkBtn}"

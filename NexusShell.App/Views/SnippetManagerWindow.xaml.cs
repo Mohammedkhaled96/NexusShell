@@ -9,6 +9,7 @@ namespace NexusShell.App.Views
         {
             InitializeComponent();
             DataContext = viewModel;
+            UnsavedChangesPrompt.Attach(this, viewModel, "snippets");
         }
     }
 }

@@ -30,6 +30,11 @@ namespace NexusShell.App.Services
         private int _lastColumns = DefaultColumns;
         private int _lastRows    = DefaultRows;
 
+        // Guards _hPC together with the remembered size: Resize arrives on the UI thread
+        // (from the renderer) while Start runs on a background thread, and a resize that
+        // lands between reading the size and creating the console must not be lost.
+        private readonly object _pcLock = new();
+
         public event Action<string>? OutputReceived;
         public event Action<Exception>? UnrecoverableError;
         public TerminalSession(ILogger<TerminalSession> logger)
@@ -46,11 +51,15 @@ namespace NexusShell.App.Services
                     throw new IOException("Failed to create input pipes.");
                 if (!CreatePipe(out _hPipeOutputRead, out _hPipeOutputWrite, IntPtr.Zero, 0))
                     throw new IOException("Failed to create output pipes.");
-                var consoleSize = new COORD { X = (short)_lastColumns, Y = (short)_lastRows };
-                int hr = CreatePseudoConsole(consoleSize, _hPipeInputRead, _hPipeOutputWrite, 0, out _hPC);
-                if (hr != S_OK)
+                lock (_pcLock)
                 {
-                    throw new IOException($"Failed to create Pseudo Console. Error Code: {hr}");
+                    // Starts at the last size the renderer reported (or the 120x30 fallback).
+                    var consoleSize = new COORD { X = (short)_lastColumns, Y = (short)_lastRows };
+                    int hr = CreatePseudoConsole(consoleSize, _hPipeInputRead, _hPipeOutputWrite, 0, out _hPC);
+                    if (hr != S_OK)
+                    {
+                        throw new IOException($"Failed to create Pseudo Console. Error Code: {hr}");
+                    }
                 }
 
                 // Close the handles that have been duplicated into the ConPTY process.
@@ -70,27 +79,49 @@ namespace NexusShell.App.Services
                 Dispose();
                 throw;
             }
-        }        public void Resize(int columns, int rows)
-        {
-            _lastColumns = columns;
-            _lastRows = rows;
+        }
 
-            if (_hPC != IntPtr.Zero)
+        public void Resize(int columns, int rows)
+        {
+            if (columns <= 0 || rows <= 0) return;
+            columns = Math.Min(columns, short.MaxValue);   // COORD holds shorts
+            rows    = Math.Min(rows, short.MaxValue);
+
+            lock (_pcLock)
             {
-                _logger.LogDebug("Resizing terminal to {Columns}x{Rows}", columns, rows);
-                ResizePseudoConsole(_hPC, new COORD { X = (short)columns, Y = (short)rows });
+                _lastColumns = columns;
+                _lastRows = rows;
+
+                if (_hPC != IntPtr.Zero)
+                {
+                    _logger.LogDebug("Resizing terminal to {Columns}x{Rows}", columns, rows);
+                    ResizePseudoConsole(_hPC, new COORD { X = (short)columns, Y = (short)rows });
+                }
             }
         }
 
         public int ProcessId => _processInfo.dwProcessId;
 
-        public bool HasChildProcesses()
+        public bool HasChildProcesses(IReadOnlySet<int>? ignore = null)
         {
+            foreach (int pid in EnumerateChildProcessIds())
+            {
+                if (ignore == null || !ignore.Contains(pid)) return true;
+            }
+            return false;
+        }
+
+        public IReadOnlySet<int> GetChildProcessIds() => new HashSet<int>(EnumerateChildProcessIds());
+
+        // Direct children of the shell process.
+        private List<int> EnumerateChildProcessIds()
+        {
+            var children = new List<int>();
             int parentPid = _processInfo.dwProcessId;
-            if (parentPid <= 0) return false;
+            if (parentPid <= 0) return children;
 
             IntPtr snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if (snapshot == IntPtr.Zero || snapshot == new IntPtr(-1)) return false;
+            if (snapshot == IntPtr.Zero || snapshot == new IntPtr(-1)) return children;
 
             try
             {
@@ -102,9 +133,7 @@ namespace NexusShell.App.Services
                     do
                     {
                         if (pe.th32ParentProcessID == (uint)parentPid)
-                        {
-                            return true;
-                        }
+                            children.Add((int)pe.th32ProcessID);
                     } while (Process32Next(snapshot, ref pe));
                 }
             }
@@ -117,17 +146,20 @@ namespace NexusShell.App.Services
                 CloseHandle(snapshot);
             }
 
-            return false;
+            return children;
         }
 
         public void Refresh()
         {
             // Force a flush by re-issuing the resize command with the current dimensions.
             // This triggers the ConPTY renderer to redraw/flush pending frames.
-            if (_hPC != IntPtr.Zero)
+            lock (_pcLock)
             {
-                _logger.LogDebug("Refreshing terminal session (Flushing buffers via Resize).");
-                ResizePseudoConsole(_hPC, new COORD { X = (short)_lastColumns, Y = (short)_lastRows });
+                if (_hPC != IntPtr.Zero)
+                {
+                    _logger.LogDebug("Refreshing terminal session (Flushing buffers via Resize).");
+                    ResizePseudoConsole(_hPC, new COORD { X = (short)_lastColumns, Y = (short)_lastRows });
+                }
             }
         }
 
@@ -141,7 +173,10 @@ namespace NexusShell.App.Services
                 // (passwords, tokens, connection strings). Log only the size.
                 _logger.LogDebug("Writing {ByteCount} bytes of input to terminal.", Encoding.UTF8.GetByteCount(input));
 
-                // 1. Send the command text
+                // 1. Send the command text. Line breaks inside it (a multi-line script)
+                //    become CR, the byte the Enter key sends: bash reads LF as a second
+                //    Enter (an extra empty command and prompt); PowerShell and cmd ignore it.
+                input = input.Replace("\r\n", "\r").Replace('\n', '\r');
                 byte[] commandBytes = Encoding.UTF8.GetBytes(input);
                 if (commandBytes.Length > 0)
                 {
@@ -155,8 +190,8 @@ namespace NexusShell.App.Services
                 // with the ConPTY layer and the child process. 50ms is a compromise.
                 Thread.Sleep(WriteInputDelayMs);
 
-                // 2. Send the newline (Enter)
-                byte[] newlineBytes = Encoding.UTF8.GetBytes("\r\n");
+                // 2. Send Enter (CR, as a terminal's Enter key does; see above).
+                byte[] newlineBytes = Encoding.UTF8.GetBytes("\r");
                 if (!WriteFile(_hPipeInputWrite, newlineBytes, newlineBytes.Length, out _, IntPtr.Zero))
                 {
                     throw new IOException($"WriteFile (Newline) failed. Error: {Marshal.GetLastWin32Error()}");
@@ -276,7 +311,11 @@ namespace NexusShell.App.Services
                 _processInfo.hProcess = IntPtr.Zero;
             }
             if (_processInfo.hThread != IntPtr.Zero) { CloseHandle(_processInfo.hThread); _processInfo.hThread = IntPtr.Zero; }
-            if (_hPC != IntPtr.Zero) { _logger.LogDebug("Closing pseudoconsole handle."); ClosePseudoConsole(_hPC); _hPC = IntPtr.Zero; }
+            // Take the handle under the lock, close it outside: ClosePseudoConsole can
+            // block while output drains, and a Resize must never wait on that.
+            IntPtr hPC;
+            lock (_pcLock) { hPC = _hPC; _hPC = IntPtr.Zero; }
+            if (hPC != IntPtr.Zero) { _logger.LogDebug("Closing pseudoconsole handle."); ClosePseudoConsole(hPC); }
             if (_hPipeInputRead != IntPtr.Zero) { CloseHandle(_hPipeInputRead); _hPipeInputRead = IntPtr.Zero; }
             if (_hPipeInputWrite != IntPtr.Zero) { CloseHandle(_hPipeInputWrite); _hPipeInputWrite = IntPtr.Zero; }
             if (_hPipeOutputRead != IntPtr.Zero) { CloseHandle(_hPipeOutputRead); _hPipeOutputRead = IntPtr.Zero; }

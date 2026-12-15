@@ -9,8 +9,10 @@
 !NuGet.config
 !Directory.Build.props
 !NexusShell.App/**
+# The app compiles these sources in as linked files.
+!NexusShell.Core/**
 
-# Prebuilt artifacts (used by docker/Dockerfile, the artifact image that carries
+# Prebuilt artifacts (used by ./Dockerfile, the artifact image that carries
 # an already-published win-x64 build).
 !artifacts/publish/**
 
@@ -20,8 +22,11 @@
 !THIRD-PARTY-NOTICES.md
 !docker/entrypoint.sh
 
-# Re-exclude build leftovers that the NexusShell.App/** rule would otherwise pull
-# in. A stale bin/ or obj/ from a host build makes an in-container build
-# non-reproducible, which is exactly what this image exists to prevent.
+# Re-exclude build leftovers that the NexusShell.App/** and NexusShell.Core/**
+# rules would otherwise pull in. A stale bin/ or obj/ from a host build makes an
+# in-container build non-reproducible, which is exactly what this image exists to
+# prevent.
 NexusShell.App/bin/
 NexusShell.App/obj/
+NexusShell.Core/bin/
+NexusShell.Core/obj/

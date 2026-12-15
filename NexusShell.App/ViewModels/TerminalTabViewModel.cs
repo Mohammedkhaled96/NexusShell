@@ -3,6 +3,7 @@ using NexusShell.App.Commands;
 using NexusShell.App.Interfaces;
 using NexusShell.App.Models;
 using NexusShell.App.Services;
+using NexusShell.Core;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -32,8 +33,10 @@ namespace NexusShell.App.ViewModels
         private readonly IInteractiveScreenService _interactiveScreenService;
         public IInteractiveScreenService InteractiveScreenService => _interactiveScreenService;
         private readonly ShellProfile _profile;
+
+        /// <summary>The shell profile this tab's session runs (PowerShell, CMD, WSL...).</summary>
+        public ShellProfile Profile => _profile;
         private readonly string? _workingDirectory;
-        private readonly InteractivePromptDetector _promptDetector;
 
         // ── Command-completion notification (long-running command done while window unfocused) ──
         private static readonly TimeSpan NotifyThreshold = TimeSpan.FromSeconds(5);
@@ -56,29 +59,8 @@ namespace NexusShell.App.ViewModels
         private readonly object _rawTailLock = new object();
         private long _lastOutputTicks;
 
-        // Prompt at end of the last raw line: PowerShell/cmd end with '>', POSIX
-        // shells with '$' / '#' / '%'. Used by the watchdog, not the in-stream path.
-        private static readonly Regex _ansiStripForScan = new Regex(
-            @"\x1B\[[0-9;?=>]*[a-zA-Z]|\x1B\].*?(\x07|\x1B\\)|\x1B[@-Z\\-_]",
-            RegexOptions.Singleline | RegexOptions.Compiled);
-        private static readonly Regex _ctrlStripForScan = new Regex(
-            @"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", RegexOptions.Compiled);
-
-        // ── TUI animation suppression ───────────────────────────────────────────
-        // Full-screen TUIs (e.g. Claude Code / Ink) redraw in place by moving the cursor
-        // UP (ESC[nA) / to a previous line (ESC[nF) and rewriting. Normal scrolling output
-        // never moves the cursor up. A rapid streak of these = an animating app, during
-        // which the interactive-prompt detector must NOT turn animation frames (spinner
-        // words like "Wandering…") into fake prompts. Touched on the single reader thread,
-        // except _animatingUntilTicks which is read on the UI thread (Interlocked).
-        private const int RedrawWindowMs        = 800;   // max gap to keep a redraw streak alive
-        private const int RedrawStreakThreshold = 3;     // cursor-ups within the window => animating
-        private const int AnimatingCooldownMs   = 2500;  // suppress prompts this long after last redraw
-        private static readonly Regex _redrawScan = new Regex(@"\x1B\[\d*[AF]", RegexOptions.Compiled);
-        private long _lastRedrawTicks;
-        private int  _redrawStreak;
-        private long _animatingUntilTicks;
-        private readonly TuiSelectionTracker _tuiTracker = new();
+        // Prompt recognition (LooksLikePrompt / StripForPromptScan) lives in
+        // NexusShell.Core.PromptScan, where it is covered by unit tests.
 
         public string Header { get; set; }
 
@@ -109,20 +91,22 @@ namespace NexusShell.App.ViewModels
             set => SetProperty(ref _currentCommand, value);
         }
 
-        private bool _isSearchVisible;
-        public bool IsSearchVisible
-        {
-            get => _isSearchVisible;
-            set => SetProperty(ref _isSearchVisible, value);
-        }
+        /// <summary>
+        /// Asks the view that renders this tab's output to do something only the
+        /// renderer can (open its Find bar, copy the latest output, move between
+        /// command blocks). Raised on the UI thread.
+        /// </summary>
+        public event Action<RendererAction>? RendererActionRequested;
+
+        public void RequestRendererAction(RendererAction action) => RendererActionRequested?.Invoke(action);
 
         private bool _isFirstCommand = true;
 
         // Detects a Windows/PowerShell/CMD prompt at the end of a chunk,
-        // e.g. "PS C:\Users\mo> " or "C:\Windows\System32> " or wrapped multi-line prompt
-        private static readonly Regex _promptDetect = new Regex(
-            @"(?:(?:\([^\)]+\)\s*)?(?:PS\s+)?[A-Za-z]:\\(?:[\s\S]{0,400})|PS\s*)>\s*$",
-            RegexOptions.Compiled);
+        // e.g. "PS C:\Users\mo> " or "C:\Windows\System32> " or wrapped multi-line prompt.
+        // Used directly by the fast-path completion check; the pattern itself is
+        // defined once, in PromptScan, so the two can never drift apart.
+        private static readonly Regex _promptDetect = PromptScan.PromptDetect;
 
         private bool _isCommandRunning;
         /// <summary>True while a command is executing; false when idle at a shell prompt.</summary>
@@ -185,9 +169,8 @@ namespace NexusShell.App.ViewModels
             _soundService = soundService;
             _interactiveScreenService = interactiveScreenService;
 
-            // ── Interactive prompt auto-detection ──────────────────────────
-            _promptDetector = new InteractivePromptDetector();
-            _promptDetector.PromptDetected += OnPromptDetected;
+            // Interactive prompts are detected in the renderer (WebTerminal/terminal.html)
+            // and arrive through HandleJsPromptDetected.
 
             SendCommand = new RelayCommand(ExecuteSendCommand);
             CloseTabCommand = new RelayCommand(_ => CloseRequested?.Invoke(this));
@@ -209,7 +192,7 @@ namespace NexusShell.App.ViewModels
             CleanLatestOutputCommand = new RelayCommand(async (_) => await ExecuteCleanOutput(all: false));
             ChatAboutAllOutputCommand    = new RelayCommand(_ => ExecuteChatAboutOutput(all: true));
             ChatAboutLatestOutputCommand = new RelayCommand(_ => ExecuteChatAboutOutput(all: false));
-            OpenSearchCommand = new RelayCommand(_ => IsSearchVisible = true);
+            OpenSearchCommand = new RelayCommand(_ => RequestRendererAction(RendererAction.Find));
 
             _terminal.OutputReceived += OnTerminalOutput;
 
@@ -455,7 +438,7 @@ namespace NexusShell.App.ViewModels
                         }
                         else if (command.Contains("cmd.exe", StringComparison.OrdinalIgnoreCase))
                         {
-                            args = GetModifiedArgsForCmd(args, workingDirectory);
+                            args = PromptScan.GetModifiedArgsForCmd(args, workingDirectory);
                         }
                         else if (command.Contains("wsl.exe", StringComparison.OrdinalIgnoreCase))
                         {
@@ -498,8 +481,8 @@ namespace NexusShell.App.ViewModels
         /// Raw ConPTY output tap (reader thread). Forwards the RAW stream to the WebView
         /// output renderer (the hidden xterm.js resolves it to clean text — no C# filter
         /// pipeline), then maintains the ANSI-stripped bookkeeping the rest of the app
-        /// still relies on: AI history, sound, prompt-completion, interactive-prompt
-        /// detection, and the idle-watchdog raw tail.
+        /// still relies on: AI history, sound, prompt-completion and the idle-watchdog
+        /// raw tail. (Interactive prompts are detected in the renderer.)
         /// </summary>
         private void OnTerminalOutput(string data)
         {
@@ -516,20 +499,7 @@ namespace NexusShell.App.ViewModels
 
             Interlocked.Exchange(ref _lastOutputTicks, Environment.TickCount64);
 
-            // Track in-place redraw animation on the RAW stream (escapes intact). A rapid
-            // streak of cursor-up/previous-line sequences means a TUI is animating; while it
-            // is, OnPromptDetected skips the overlay so spinner frames aren't faked into prompts.
-            int redraws = _redrawScan.Matches(data).Count;
-            if (redraws > 0)
-            {
-                long nowR = Environment.TickCount64;
-                _redrawStreak = (nowR - _lastRedrawTicks <= RedrawWindowMs) ? _redrawStreak + redraws : redraws;
-                _lastRedrawTicks = nowR;
-                if (_redrawStreak >= RedrawStreakThreshold)
-                    Interlocked.Exchange(ref _animatingUntilTicks, nowR + AnimatingCooldownMs);
-            }
-
-            string stripped = StripForPromptScan(data);
+            string stripped = PromptScan.StripForPromptScan(data);
             if (stripped.Length == 0) return;
 
             // 2) Idle-watchdog raw tail (prompt recognition once output settles).
@@ -549,11 +519,11 @@ namespace NexusShell.App.ViewModels
             }
 
             // 4) Fast-path completion: a bare shell prompt means the command finished.
-            if (_isCommandRunning && !_terminal.HasChildProcesses())
+            if (_isCommandRunning && !_terminal.HasChildProcesses(_childrenAtCommandStart))
             {
                 string tail;
                 lock (_rawTailLock) { tail = _rawTail.ToString(); }
-                if (_promptDetect.IsMatch(stripped) || LooksLikePrompt(tail))
+                if (_promptDetect.IsMatch(stripped) || PromptScan.LooksLikePrompt(tail))
                     Application.Current?.Dispatcher.BeginInvoke(() => MarkCommandCompleted());
             }
 
@@ -573,11 +543,11 @@ namespace NexusShell.App.ViewModels
             if (Environment.TickCount64 - Interlocked.Read(ref _lastOutputTicks) < IdleQuietMs) return;
 
             // If a child process (like agy, python, node, etc.) is running, keep command active
-            if (_terminal.HasChildProcesses()) return;
+            if (_terminal.HasChildProcesses(_childrenAtCommandStart)) return;
 
             string tail;
             lock (_rawTailLock) { tail = _rawTail.ToString(); }
-            if (LooksLikePrompt(tail))
+            if (PromptScan.LooksLikePrompt(tail))
                 MarkCommandCompleted();
         }
 
@@ -599,56 +569,6 @@ namespace NexusShell.App.ViewModels
             _soundService.Play(AppSound.CommandCompleted);
             MaybeNotifyCommandCompleted(label, elapsed);
             CommandCompleted?.Invoke();
-        }
-
-        /// <summary>True when the last non-blank line of <paramref name="tail"/> ends at a shell prompt.</summary>
-        private static bool LooksLikePrompt(string tail)
-        {
-            if (string.IsNullOrEmpty(tail)) return false;
-
-            string cleanTail = tail.TrimEnd();
-            if (cleanTail.Length == 0) return false;
-
-            // Authentic PowerShell / CMD prompts end with > and contain drive/path or PS marker
-            if (cleanTail.EndsWith(">"))
-            {
-                string snippet = cleanTail.Length > 500 ? cleanTail.Substring(cleanTail.Length - 500) : cleanTail;
-                if (_promptDetect.IsMatch(snippet))
-                    return true;
-
-                int lastNl = cleanTail.LastIndexOf('\n');
-                string lastLine = (lastNl >= 0 ? cleanTail.Substring(lastNl + 1) : cleanTail).Trim();
-                if (lastLine.EndsWith(">") && lastLine.Length < 150 && !lastLine.Contains("<") &&
-                    !lastLine.Contains("=>") && !lastLine.Contains("->"))
-                {
-                    if (snippet.Contains(":\\") || snippet.Contains("PS ") || snippet.Contains("PS>"))
-                        return true;
-                }
-            }
-
-            // POSIX shells (bash/zsh/wsl). Require a plausible prompt char before the
-            // sigil so a lone '$'/'#' in program output is far less likely to match.
-            int nl = cleanTail.LastIndexOf('\n');
-            string finalLine = (nl >= 0 ? cleanTail.Substring(nl + 1) : cleanTail).TrimEnd();
-            if (finalLine.Length > 0)
-            {
-                char last = finalLine[finalLine.Length - 1];
-                if (last == '$' || last == '#' || last == '%')
-                {
-                    if (finalLine.Length < 2) return false;
-                    char prev = finalLine[finalLine.Length - 2];
-                    return prev == ' ' || prev == '~' || prev == '/' || prev == ')' ||
-                           prev == ']' || char.IsLetterOrDigit(prev);
-                }
-            }
-            return false;
-        }
-
-        private static string StripForPromptScan(string s)
-        {
-            s = _ansiStripForScan.Replace(s, string.Empty);
-            s = _ctrlStripForScan.Replace(s, string.Empty);
-            return s;
         }
 
         private void ExecuteSendCommand(object? obj)
@@ -678,30 +598,73 @@ namespace NexusShell.App.ViewModels
             }
             else
             {
-                _commandStartUtc     = DateTime.UtcNow;
-                _runningCommandLabel = command;
-                IsCommandRunning     = true;
-
-                // Open a new accessible command-block in the renderer, labelled with the command.
-                CommandStarted?.Invoke(command);
-
-                // Arm the idle watchdog for this command. Clear the previous prompt
-                // from the raw tail so a stale prompt can't trigger instant completion.
-                lock (_rawTailLock) { _rawTail.Clear(); }
-                Interlocked.Exchange(ref _lastOutputTicks, Environment.TickCount64);
-                _idleTimer.Start();
-
-                // VISUAL SEPARATION FOR INPUT
-                if (_isFirstCommand)
-                {
-                    _terminal.WriteInput("\r\n" + command);
-                    _isFirstCommand = false;
-                }
-                else
-                {
-                    _terminal.WriteInput(command);
-                }
+                BeginCommand(command, command);
             }
+        }
+
+        /// <summary>
+        /// Runs a script's text in the shell as one command block labelled
+        /// <paramref name="label"/> (File &gt; Open Script, or a script passed on the
+        /// command line). Returns false, sending nothing, while another command runs:
+        /// the text would otherwise go to that program's input.
+        /// </summary>
+        public bool RunScript(string scriptContent, string label)
+        {
+            if (IsCommandRunning || string.IsNullOrWhiteSpace(scriptContent)) return false;
+            _soundService.Play(AppSound.CommandSent);
+            BeginCommand(label, scriptContent.TrimEnd('\r', '\n'));
+            return true;
+        }
+
+        // Children the shell already had when the running command started (see
+        // ITerminalSession.GetChildProcessIds). Replaced as a whole; read by the reader thread.
+        private volatile IReadOnlySet<int> _childrenAtCommandStart = new HashSet<int>();
+
+        private void BeginCommand(string label, string input)
+        {
+            _commandStartUtc     = DateTime.UtcNow;
+            _runningCommandLabel = label;
+            _childrenAtCommandStart = _terminal.GetChildProcessIds();
+            IsCommandRunning     = true;
+
+            // Open a new accessible command-block in the renderer, labelled with the command.
+            CommandStarted?.Invoke(label);
+
+            // Arm the idle watchdog for this command. Clear the previous prompt
+            // from the raw tail so a stale prompt can't trigger instant completion.
+            lock (_rawTailLock) { _rawTail.Clear(); }
+            Interlocked.Exchange(ref _lastOutputTicks, Environment.TickCount64);
+            _idleTimer.Start();
+
+            // VISUAL SEPARATION FOR INPUT
+            if (_isFirstCommand)
+            {
+                _terminal.WriteInput("\r\n" + input);
+                _isFirstCommand = false;
+            }
+            else
+            {
+                _terminal.WriteInput(input);
+            }
+        }
+
+        // Last grid size applied to this tab's console (0 = none yet).
+        private int _lastColumns;
+        private int _lastRows;
+
+        /// <summary>
+        /// Resizes this tab's pseudo console to the grid the renderer measured for the
+        /// visible output area. Non-positive sizes and repeats of the last size are ignored.
+        /// TerminalSession also keeps the last size, so a shell that starts (or restarts)
+        /// after this call begins at this size rather than the 120x30 fallback.
+        /// </summary>
+        public void Resize(int columns, int rows)
+        {
+            if (columns <= 0 || rows <= 0) return;
+            if (columns == _lastColumns && rows == _lastRows) return;
+            _lastColumns = columns;
+            _lastRows = rows;
+            _terminal.Resize(columns, rows);
         }
 
         public void WriteInput(string input) => _terminal.WriteInput(input);
@@ -756,32 +719,28 @@ namespace NexusShell.App.ViewModels
         // ── Interactive-prompt detection handler ──────────────────────────
 
         /// <summary>
-        /// Called (on a ThreadPool thread) when the <see cref="InteractivePromptDetector"/>
-        /// identifies an interactive prompt in the terminal output.  Marshals to
-        /// the UI thread, shows the Interactive Screen overlay, and sends the
-        /// user's choice back to ConPTY stdin.
+        /// Called by <see cref="HandleJsPromptDetected"/> when the renderer
+        /// (WebTerminal/terminal.html) identifies an interactive prompt in the terminal
+        /// output. Marshals to the UI thread, shows the Interactive Screen overlay, and
+        /// sends the user's choice back to ConPTY stdin.
         /// </summary>
         private void OnPromptDetected(DetectedPrompt prompt)
         {
-            _logger.LogInformation($"[DEBUG] OnPromptDetected triggered. Type: {prompt.Type}, Title: '{prompt.Title}', Options: {prompt.Options?.Count}");
+            // Type and option count only: the title and options are terminal content
+            // and must not reach the log file.
+            _logger.LogDebug("Interactive prompt detected: {PromptType} with {OptionCount} option(s).",
+                prompt.Type, prompt.Options.Count);
             Application.Current?.Dispatcher.BeginInvoke(new Action(async () =>
             {
-                _logger.LogInformation($"[DEBUG] OnPromptDetected on UI Thread. _isCommandRunning={_isCommandRunning}");
                 // Only show when a command is still running (process is blocked on stdin).
                 // If the shell prompt has already appeared, skip.
                 if (!_isCommandRunning)
-                {
-                    _logger.LogInformation("[DEBUG] OnPromptDetected skipped because command is not running.");
-                    _promptDetector.Resume();
                     return;
-                }
 
                 try
                 {
-                    _logger.LogInformation("[DEBUG] Building config from prompt and showing interactive screen...");
                     var config = BuildConfigFromPrompt(prompt);
                     var result = await _interactiveScreenService.ShowAsync(config);
-                    _logger.LogInformation($"[DEBUG] Interactive screen result returned. Cancelled: {result.WasCancelled}");
 
                     if (!result.WasCancelled)
                     {
@@ -823,10 +782,6 @@ namespace NexusShell.App.ViewModels
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Interactive prompt overlay failed");
-                }
-                finally
-                {
-                    _promptDetector.Resume();
                 }
             }));
         }
@@ -974,43 +929,10 @@ namespace NexusShell.App.ViewModels
             return null;
         }
 
-        private static string GetModifiedArgsForCmd(string originalArgs, string workingDirectory)
-        {
-            string cdCommand = $"@cd /d \"{workingDirectory}\"";
-            
-            if (string.IsNullOrWhiteSpace(originalArgs))
-            {
-                return $"/K \"{cdCommand}\"";
-            }
-
-            int kIdx = originalArgs.IndexOf("/K", StringComparison.OrdinalIgnoreCase);
-            if (kIdx >= 0)
-            {
-                string afterK = originalArgs.Substring(kIdx + 2).Trim();
-                if (string.IsNullOrEmpty(afterK))
-                {
-                    return originalArgs.Substring(0, kIdx) + $"/K \"{cdCommand}\"";
-                }
-                
-                if (afterK.StartsWith("\"") && afterK.EndsWith("\"") && afterK.Length >= 2)
-                {
-                    string innerCommand = afterK.Substring(1, afterK.Length - 2);
-                    return originalArgs.Substring(0, kIdx) + $"/K \"{cdCommand} && {innerCommand}\"";
-                }
-                else
-                {
-                    return originalArgs.Substring(0, kIdx) + $"/K \"{cdCommand} && {afterK}\"";
-                }
-            }
-
-            return originalArgs + $" /K \"{cdCommand}\"";
-        }
-
         public void HandleJsPromptDetected(string json)
         {
             try
             {
-                _logger.LogInformation($"[DEBUG] TerminalTabViewModel received JS prompt JSON: {json}");
                 var dto = System.Text.Json.JsonSerializer.Deserialize<DetectedPromptDto>(json, new System.Text.Json.JsonSerializerOptions
                 {
                     PropertyNameCaseInsensitive = true
@@ -1025,7 +947,6 @@ namespace NexusShell.App.ViewModels
                     Options = dto.Options.Select(o => (o.Value, o.Text)).ToList()
                 };
 
-                _logger.LogInformation($"[DEBUG] Handled JS prompt. Type: {prompt.Type}, Title: '{prompt.Title}', Options Count: {prompt.Options.Count}");
                 OnPromptDetected(prompt);
             }
             catch (Exception ex)
@@ -1037,7 +958,6 @@ namespace NexusShell.App.ViewModels
         public void Dispose()
         {
             _idleTimer.Stop();
-            _promptDetector.Dispose();
             _terminal.Dispose();
         }
     }

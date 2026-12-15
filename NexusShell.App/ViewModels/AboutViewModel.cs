@@ -1,4 +1,4 @@
-using System.Reflection;
+using NexusShell.Core;
 
 namespace NexusShell.App.ViewModels
 {
@@ -15,18 +15,20 @@ namespace NexusShell.App.ViewModels
 
         public AboutViewModel()
         {
-            _appVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "1.0.0";
+            _appVersion = AppInfo.VersionShort;
         }
 
+        // Interpolated verbatim string: the version comes from AppInfo (Directory.Build.props).
+        // The text must not contain literal braces.
         private string GetAboutText()
         {
-            return @"PRODUCT INFORMATION
+            return $@"PRODUCT INFORMATION
 --------------------------------------------------
 Product Name:    NexusShell
-Version:         4.1.1
+Version:         {AppInfo.VersionShort}
 Architecture:    .NET 10 / WPF / Windows ConPTY / WebView2
 
-WHAT'S NEW IN 4.1.1
+WHAT'S NEW IN {AppInfo.VersionShort}
 --------------------------------------------------
 - Authentic Terminal Experience (Input & Output): NexusShell now operates
   as a true, standards-compliant terminal host. The Command Input box streams
@@ -43,7 +45,7 @@ WHAT'S NEW IN 4.1.1
 - Isolated Audio Feedback: Typing sounds run on background threads
   to ensure they never clip or interrupt screen reader speech.
 
-CONTINUED IN 4.1.1
+CONTINUED IN {AppInfo.VersionShort}
 --------------------------------------------------
 - Clean, accessible HTML command blocks rendered in WebView2 with xterm.js.
 - Bilingual & RTL Arabic layout support with preserved reading order.

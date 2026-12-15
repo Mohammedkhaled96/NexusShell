@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Platform-neutral logic shared by the app and the test suite.
+       NexusShell.App does NOT reference this project: it compiles the same
+       source files through <Compile Include="..\NexusShell.Core\*.cs" Link=... />,
+       so its packages.lock.json (restored with locked mode on Windows CI) never
+       gains a "type": "Project" entry. The tests reference this project, so the
+       shipped binary and the tests compile identical source.
+       Keep it free of WPF / Windows-only APIs so the tests run on any OS. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>NexusShell.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+  </ItemGroup>
+
+</Project>

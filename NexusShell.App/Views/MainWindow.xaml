@@ -59,9 +59,9 @@
                 <MenuItem Header="_AI Settings" Command="{Binding OpenSettingsCommand}" CommandParameter="AI" />
             </MenuItem>
             <MenuItem Header="_Managers" AutomationProperties.Name="Managers">
-                <MenuItem Header="_Flows (Install CLIs)..."
+                <MenuItem Header="_Flows (install and maintain tools)..."
                           Command="{Binding OpenFlowsManagerCommand}"
-                          AutomationProperties.Name="Open Flows manager to install or uninstall CLIs"/>
+                          AutomationProperties.Name="Open Flows to install, update and maintain tools"/>
                 <Separator />
                 <MenuItem Header="_Shortcut Manager"
                           Command="{Binding OpenShortcutManagerCommand}"

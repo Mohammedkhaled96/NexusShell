@@ -1,3 +1,4 @@
+using NexusShell.Core;
 using System;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -52,5 +53,25 @@ namespace NexusShell.App.Services
                 return false;
             }
         }
+    }
+
+    /// <summary>
+    /// <see cref="ISecretCodec"/> over <see cref="SecretProtector"/> (Windows DPAPI,
+    /// current user, stored form "enc:v1:" + Base64). Used to encrypt the API Tester's
+    /// secrets at rest exactly like the Groq API key in settings.json.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    internal sealed class DpapiSecretCodec : ISecretCodec
+    {
+        public static DpapiSecretCodec Instance { get; } = new();
+
+        private DpapiSecretCodec() { }
+
+        public bool IsProtected(string value) => SecretProtector.IsProtected(value);
+
+        public string Protect(string plaintext) => SecretProtector.Protect(plaintext);
+
+        public bool TryUnprotect(string protectedValue, out string plaintext)
+            => SecretProtector.TryUnprotect(protectedValue, out plaintext);
     }
 }

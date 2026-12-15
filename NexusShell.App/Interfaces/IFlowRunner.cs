@@ -1,22 +1,32 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using NexusShell.App.Models;
+using NexusShell.Core;
 
 namespace NexusShell.App.Interfaces
 {
     public enum FlowEventType
     {
-        FlowStarted, StepStarted, StepOutput, StepSkipped, StepSucceeded,
-        StepFailed, FlowCompleted, FlowFailed, FlowCancelled, Info
+        FlowStarted, StepStarted, StepOutput, StepProgress, StepSkipped, StepSucceeded,
+        StepFailed, FlowCompleted, FlowFailed, FlowCancelled, Info, Warning,
+
+        /// <summary>An error or warning the step's script printed (decoded from PowerShell's CLIXML).</summary>
+        StepError, StepWarning
     }
 
     /// <summary>A single progress notification raised while a flow runs.</summary>
     public sealed class FlowProgressEvent
     {
         public FlowEventType Type { get; init; }
+        public string? FlowName { get; init; }
         public string? StepTitle { get; init; }
         public string? Message { get; init; }
+
+        /// <summary>1-based number of the step this event belongs to (0 when not about a step).</summary>
+        public int StepNumber { get; init; }
+
+        /// <summary>Number of steps in the flow that raised the event.</summary>
+        public int StepCount { get; init; }
     }
 
     public sealed class FlowResult
@@ -48,7 +58,14 @@ namespace NexusShell.App.Interfaces
             Func<FlowPrerequisite, Task<bool>> onPrerequisiteMissing,
             CancellationToken ct);
 
-        /// <summary>Runs a detection command; returns true when it exits 0.</summary>
-        Task<bool> DetectAsync(string detectCommand, ShellKind shell, CancellationToken ct = default);
+        /// <summary>
+        /// Runs a detection command and reports whether it exited 0 and the version it printed.
+        /// With <paramref name="useCache"/> a result from earlier in this session is reused.
+        /// </summary>
+        Task<ToolProbe> ProbeAsync(string detectCommand, bool useCache = false, CancellationToken ct = default);
+
+        /// <summary>Reloads PATH for this app from the registry, so terminal tabs opened
+        /// afterwards find tools that a flow just installed.</summary>
+        void RefreshProcessPath();
     }
 }

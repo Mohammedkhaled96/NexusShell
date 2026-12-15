@@ -11,5 +11,9 @@ namespace NexusShell.App.Models
             Name = name;
             Value = value;
         }
+
+        // Lists and screen readers name an item by its ToString(). The value is left
+        // out: it can be long, or a secret.
+        public override string ToString() => Name;
     }
 }

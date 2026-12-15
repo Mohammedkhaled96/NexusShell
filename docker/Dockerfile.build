@@ -21,14 +21,20 @@ WORKDIR C:\src
 
 # Restore first: this layer is reused until a project file changes. global.json
 # pins the SDK and packages.lock.json pins every package, so the restore inside
-# the container resolves exactly what a developer gets.
-COPY NexusShell.sln global.json NuGet.config Directory.Build.props ./
+# the container resolves exactly what a developer gets. Only the app is restored:
+# it compiles NexusShell.Core's sources in as linked files (no project
+# reference), and the test project is not part of the shipped build.
+COPY global.json NuGet.config Directory.Build.props ./
 COPY NexusShell.App/NexusShell.App.csproj NexusShell.App/packages.lock.json NexusShell.App/
-RUN dotnet restore NexusShell.sln --locked-mode
+RUN dotnet restore NexusShell.App/NexusShell.App.csproj --locked-mode
 
 COPY . .
+# No --no-restore: packages.lock.json has no win-x64 section, so the restore above
+# (which checked every package against the lock file) has no runtime-specific
+# assets, and `--no-restore` fails with NETSDK1047. Publish restores win-x64 on
+# top of it, the same way the Release workflow publishes.
 RUN dotnet publish NexusShell.App/NexusShell.App.csproj -c Release -r win-x64 --self-contained true `
-        --no-restore -o C:\publish; `
+        -o C:\publish; `
     if (-not (Test-Path 'C:\publish\NexusShell.App.exe')) { throw 'publish produced no executable' }
 
 # ---- runtime: a one-shot copy-out image ------------------------------------

@@ -29,7 +29,7 @@ namespace NexusShell.App.Services
             try { _serviceProvider.GetService<ISoundService>()?.Play(sound); } catch { }
         }
 
-        public void ShowSettingsWindow(string? category = null)
+        public void ShowSettingsWindow(string? category = null, Action? onClosed = null)
         {
             PlaySound(AppSound.OpenSettings);
             if (_settingsWindow == null)
@@ -44,7 +44,7 @@ namespace NexusShell.App.Services
                 {
                     DataContext = viewModel
                 };
-                _settingsWindow.Closed += (s, e) => { _settingsWindow = null; PlaySound(AppSound.CloseWindow); };
+                _settingsWindow.Closed += (s, e) => { _settingsWindow = null; PlaySound(AppSound.CloseWindow); onClosed?.Invoke(); };
                 VisualEffects.FadeInWindow(_settingsWindow);
                 _settingsWindow.Show();
 

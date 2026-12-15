@@ -35,6 +35,9 @@
       position: absolute;
       inset: 0;
       overflow-y: auto;
+      /* Reserve the scrollbar's width up front, so the grid size reported to the
+         host does not change (and reflow the console) when output first overflows. */
+      scrollbar-gutter: stable;
       padding: 14px;
       box-sizing: border-box;
     }
@@ -146,12 +149,34 @@
     .btn-cancel:hover {
       background-color: var(--bg-tertiary);
     }
+
+    /* Find in output (View > Find, Ctrl+F). Sits above the transcript; hidden until asked for. */
+    .find-bar {
+      position: absolute; top: 8px; right: 24px; z-index: 10;
+      display: flex; align-items: center; gap: 8px;
+      background: var(--bg-tertiary); border: 1px solid var(--accent-color);
+      padding: 6px 8px; font-family: var(--font-sans); font-size: 13px;
+    }
+    .find-bar[hidden] { display: none; }
+    .find-bar input {
+      width: 260px; background: var(--bg-primary); color: var(--text-primary);
+      border: 1px solid var(--border-color); padding: 4px 6px; font: inherit;
+    }
+    .find-bar input:focus { outline: 2px solid var(--accent-color); }
+    .find-status { color: var(--text-muted); min-width: 90px; }
+    ::selection { background: #264f78; color: #ffffff; }
+    ::highlight(find-current) { background-color: #f2cc60; color: #000000; }
   </style>
 </head>
 <body>
   <main id="terminal-container" role="document" aria-label="Terminal output">
     <div id="log" class="tab-terminal-log" role="presentation"></div>
   </main>
+  <div id="find-bar" class="find-bar" role="search" aria-label="Find in output" hidden>
+    <input id="find-input" type="text" autocomplete="off" spellcheck="false"
+           aria-label="Find in output. Enter for next match, Shift+Enter for previous, Escape to close" />
+    <span id="find-status" class="find-status" aria-hidden="true"></span>
+  </div>
   <div id="sr-announcer" class="sr-only" role="status" aria-live="assertive" aria-atomic="true"></div>
 
   <!-- Interactive Prompt Overlay Dialog -->
@@ -179,7 +204,12 @@
       var wv = window.chrome && window.chrome.webview;
 
       // Hidden VT parser — created but never .open()'d (no canvas, no DOM).
-      var xterm = new window.Terminal({ cols: 120, rows: 30, scrollback: 5000, allowProposedApi: true });
+      // reportGrid() below resizes it to the measured window grid straight away and
+      // reports that size to the host. Until then (or if the page cannot be measured)
+      // it starts at the same fallback size TerminalSession gives ConPTY, so the two
+      // sides always agree.
+      var FALLBACK_COLS = 120, FALLBACK_ROWS = 30;
+      var xterm = new window.Terminal({ cols: FALLBACK_COLS, rows: FALLBACK_ROWS, scrollback: 5000, allowProposedApi: true });
 
       var logEl = document.getElementById('log');
       var containerEl = document.getElementById('terminal-container');
@@ -195,16 +225,126 @@
         promptDebounceTimeout: null,
         shellCmd: 'powershell.exe',
         interactivePromptTimeout: null,
-        isInteractivePromptActive: false
+        isInteractivePromptActive: false,
+        navIndex: -1            // block focused by Previous/Next Output (-1 = none yet)
       };
 
       function announce(msg) { announcer.textContent = msg; }
 
+      // ── Terminal grid size (renderer → host) ─────────────────────────────
+      // Only the renderer can measure the real font and the space the output
+      // gets, so it owns the terminal size: it resizes the hidden xterm and posts
+      // 'r<cols>x<rows>' to the host, which resizes ConPTY. Wrapped output,
+      // progress bars and full-screen TUIs then lay out for the visible window
+      // instead of a fixed 120x30.
+      //
+      // Horizontal chrome around the output text, mirroring the CSS above:
+      // #terminal-container padding (14+14), .command-block border-left + padding-left
+      // (2+12), .command-output-wrapper border + padding (1+12+12+1).
+      // Vertical: the #terminal-container padding (14+14).
+      var GRID_CHROME_W = 28 + 14 + 26;
+      var GRID_CHROME_H = 28;
+      var MIN_COLS = 20, MAX_COLS = 500, MIN_ROWS = 5, MAX_ROWS = 200;
+      var lastGrid = { cols: 0, rows: 0 };
+      var gridTimer = null;
+
+      // Size of one character cell in the output font.
+      function measureCell() {
+        var probe = document.createElement('span');
+        var src = document.querySelector('.command-output');
+        if (src) {
+          var cs = window.getComputedStyle(src);
+          probe.style.fontFamily = cs.fontFamily;
+          probe.style.fontSize = cs.fontSize;
+          probe.style.lineHeight = cs.lineHeight;
+        } else {
+          // No output block exists yet (page load): take the font from the
+          // .command-output rule itself rather than from <body>, whose 16px font
+          // would under-count the columns until the window was next resized.
+          probe.className = 'command-output';
+        }
+        probe.style.position = 'absolute';
+        probe.style.left = '-10000px';
+        probe.style.top = '-10000px';
+        probe.style.visibility = 'hidden';
+        probe.style.whiteSpace = 'pre';
+        probe.style.display = 'inline-block';  // height = one line box (line-height)
+        probe.style.padding = '0';
+        probe.style.margin = '0';
+        probe.style.border = '0';
+        probe.textContent = 'W';
+        document.body.appendChild(probe);
+        var rect = probe.getBoundingClientRect();
+        document.body.removeChild(probe);
+        if (!rect.width || !rect.height) return null;
+        return { w: rect.width, h: rect.height };
+      }
+
+      // Resize the hidden xterm. Reflow renumbers buffer lines, so the start of
+      // the current command block is anchored with a marker across the resize.
+      function resizeXterm(cols, rows) {
+        if (cols === xterm.cols && rows === xterm.rows) return;
+        var marker = null;
+        try {
+          var b = xterm.buffer.active;
+          marker = xterm.registerMarker(S.commandStartLine - (b.baseY + b.cursorY));
+        } catch (e) { marker = null; }
+        try { xterm.resize(cols, rows); } catch (e) { /* older xterm builds */ }
+        if (marker) {
+          if (!marker.isDisposed && marker.line >= 0) S.commandStartLine = marker.line;
+          try { marker.dispose(); } catch (e) {}
+        }
+      }
+
+      function reportGrid(force) {
+        // Hidden or not laid out yet: keep the last size rather than shrink the
+        // console to the minimum.
+        if (containerEl.clientWidth <= 0 || containerEl.clientHeight <= 0) return;
+        var cell = measureCell();
+        if (!cell) return;
+        var cols = Math.floor((containerEl.clientWidth - GRID_CHROME_W) / cell.w);
+        var rows = Math.floor((containerEl.clientHeight - GRID_CHROME_H) / cell.h);
+        cols = Math.max(MIN_COLS, Math.min(MAX_COLS, cols));
+        rows = Math.max(MIN_ROWS, Math.min(MAX_ROWS, rows));
+        if (!force && cols === lastGrid.cols && rows === lastGrid.rows) return;
+        lastGrid.cols = cols;
+        lastGrid.rows = rows;
+        resizeXterm(cols, rows);
+        if (wv) { try { wv.postMessage('r' + cols + 'x' + rows); } catch (e) {} }
+      }
+
+      function scheduleGridReport() {
+        if (gridTimer) clearTimeout(gridTimer);
+        gridTimer = setTimeout(function () { gridTimer = null; reportGrid(false); }, 120);
+      }
+
+      window.addEventListener('resize', scheduleGridReport);
+      if (window.ResizeObserver) {
+        try { new ResizeObserver(scheduleGridReport).observe(containerEl); } catch (e) {}
+      }
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(scheduleGridReport, function () {});
+      }
+      // The host calls this once its view model is attached, so a size measured
+      // before then is not lost.
+      window.__nexusReportGrid = function () { reportGrid(true); };
+      reportGrid(true);
+
       // Keep the latest output in view, but DON'T yank the viewport down while the
       // user (or a screen-reader cursor) has scrolled up to read earlier output.
-      function scrollOutput() {
+      // Whether to follow is decided from where the user last left the scroll
+      // position, not from the distance measured after new content was added: one
+      // update (a new command block) can be taller than any threshold, and measuring
+      // afterwards would then stop following the output for good.
+      var STICK_THRESHOLD_PX = 60;
+      var stickToBottom = true;
+      containerEl.addEventListener('scroll', function () {
         var distanceFromBottom = containerEl.scrollHeight - containerEl.scrollTop - containerEl.clientHeight;
-        if (distanceFromBottom < 60) containerEl.scrollTop = containerEl.scrollHeight;
+        stickToBottom = distanceFromBottom < STICK_THRESHOLD_PX;
+      }, { passive: true });
+
+      function scrollOutput() {
+        if (stickToBottom) containerEl.scrollTop = containerEl.scrollHeight;
       }
 
       // Collapse the wide vertical gaps that full-screen TUIs leave behind: a run of
@@ -288,8 +428,12 @@
         S.currentBlock = null;
         S.isSystemBlock = false;
 
+        // The next block starts at the cursor (the prompt line). The last buffer row
+        // is not used: until the screen has filled, it lies below the cursor, and
+        // output that arrives without a typed command (an opened script, a new
+        // shell's first output) would be written above it and never shown.
         var b = xterm.buffer.active;
-        S.commandStartLine = Math.max(b.baseY + b.cursorY, b.length - 1);
+        S.commandStartLine = b.baseY + b.cursorY;
 
         announce('Command finished.');
       }
@@ -297,22 +441,41 @@
       // Resolve the live region (commandStartLine → cursor) from xterm's buffer
       // and mirror it into the current block's <pre> as clean text.
       function syncHtmlBlock() {
+        var buffer = xterm.buffer.active;
+        var start = Math.max(0, S.commandStartLine);
+        // Begin at the first row of a soft-wrapped line (a prompt longer than the
+        // window), so a block does not open with the tail half of the prompt.
+        while (start > 0) {
+          var firstRow = buffer.getLine(start);
+          if (firstRow && firstRow.isWrapped) start--; else break;
+        }
+        var end = Math.max(buffer.baseY + buffer.cursorY, buffer.length - 1);
+
+        var lines = [];
+        var logical = [];   // rows with soft-wrapped continuations joined back together
+        for (var i = start; i <= end; i++) {
+          var line = buffer.getLine(i);
+          if (!line) continue;
+          var rowText = line.translateToString(true); // trim right
+          lines.push(rowText);
+          if (line.isWrapped && logical.length > 0) logical[logical.length - 1] += rowText;
+          else logical.push(rowText);
+        }
+        var squashed = squashBlanks(lines);
+
         if (!S.currentBlock) {
+          // Output while no command runs. Nothing visible, or only the shell
+          // (re)drawing its prompt, is not new output: opening an "Output" block
+          // for it would add an empty block and announce a command that never ran.
+          var onlyPrompts = logical.every(function (l) {
+            return l.trim() === '' || detectPromptReturned(l, S.shellCmd);
+          });
+          if (onlyPrompts) return;
           createNewBlock(S.commandCounter === 0 ? 'System Output' : 'Output', true);
         }
         var pre = S.currentBlock.querySelector('.command-output');
         if (!pre) return;
 
-        var buffer = xterm.buffer.active;
-        var start = Math.max(0, S.commandStartLine);
-        var end = Math.max(buffer.baseY + buffer.cursorY, buffer.length - 1);
-
-        var lines = [];
-        for (var i = start; i <= end; i++) {
-          var line = buffer.getLine(i);
-          if (line) lines.push(line.translateToString(true)); // trim right
-        }
-        var squashed = squashBlanks(lines);
         pre.setAttribute('data-raw-content', squashed.join('\n'));
         var html = '';
         for (var k = 0; k < squashed.length; k++) {
@@ -327,41 +490,14 @@
         scrollOutput();
 
         // Finalize the block once a shell prompt has returned (debounced).
-        var promptDetected = false;
-        var scanStart = Math.max(start, end - 4);
-        var recentLines = [];
-        for (var j = scanStart; j <= end; j++) {
-          var lineObj = buffer.getLine(j);
-          if (lineObj) {
-            var str = lineObj.translateToString(true).trim();
-            if (str) recentLines.push(str);
-            if (detectPromptReturned(str, S.shellCmd)) { promptDetected = true; break; }
-          }
-        }
-        if (!promptDetected && recentLines.length > 0) {
-          if (detectPromptReturned(recentLines.join(' '), S.shellCmd)) promptDetected = true;
-        }
+        var promptDetected = endsAtPrompt(logical);
 
         if (!S.commandLock && end > S.commandStartLine && promptDetected && !S.promptDebounceTimeout) {
           S.promptDebounceTimeout = setTimeout(function () {
             S.promptDebounceTimeout = null;
             var b = xterm.buffer.active;
             var cEnd = Math.max(b.baseY + b.cursorY, b.length - 1);
-            var cStart = Math.max(0, S.commandStartLine);
-            var still = false;
-            var checkLines = [];
-            for (var k = Math.max(cStart, cEnd - 4); k <= cEnd; k++) {
-              var lObj = b.getLine(k);
-              if (lObj) {
-                var lstr = lObj.translateToString(true).trim();
-                if (lstr) checkLines.push(lstr);
-                if (detectPromptReturned(lstr, S.shellCmd)) { still = true; break; }
-              }
-            }
-            if (!still && checkLines.length > 0) {
-              if (detectPromptReturned(checkLines.join(' '), S.shellCmd)) still = true;
-            }
-            if (still) finalizeCurrentBlock();
+            if (endsAtPrompt(logicalRows(b, Math.max(0, S.commandStartLine), cEnd))) finalizeCurrentBlock();
           }, 400);
         }
 
@@ -495,29 +631,218 @@
         finalizeCurrentBlock();
       }
 
-      function clearAll() {
+      // hardReset: a new shell session replaced the old one (Shell menu, new tab).
+      // Its console starts on an empty screen, so the hidden terminal must too:
+      // xterm.reset() drops the old screen and cursor position as well.
+      function clearAll(hardReset) {
+        if (S.promptDebounceTimeout) { clearTimeout(S.promptDebounceTimeout); S.promptDebounceTimeout = null; }
+        if (S.commandLockTimeout) { clearTimeout(S.commandLockTimeout); S.commandLockTimeout = null; }
+        S.commandLock = false;
         logEl.innerHTML = '';
         S.currentBlock = null;
         S.isSystemBlock = false;
         S.commandCounter = 0;
-        try { xterm.clear(); } catch (e) {}
-        announce('Terminal output cleared.');
+        S.navIndex = -1;
+        try { if (hardReset) xterm.reset(); else xterm.clear(); } catch (e) {}
+        var b = xterm.buffer.active;
+        S.commandStartLine = b.baseY + b.cursorY;
+        stickToBottom = true;
+        if (!hardReset) announce('Terminal output cleared.');
       }
 
       // Authentic shell prompt detector.
+      // Buffer rows from..to as logical lines: a soft-wrapped continuation row is
+      // joined to the row it continues.
+      function logicalRows(buffer, from, to) {
+        var out = [];
+        for (var i = from; i <= to; i++) {
+          var row = buffer.getLine(i);
+          if (!row) continue;
+          var text = row.translateToString(true);
+          if (row.isWrapped && out.length > 0) out[out.length - 1] += text;
+          else out.push(text);
+        }
+        return out;
+      }
+
+      // The command has finished when the LAST visible line is a shell prompt. Any
+      // earlier line does not count: when the prompt fills a whole row, the typed
+      // command wraps below it and that prompt row would otherwise end a command
+      // (Read-Host, Start-Sleep) that is still running.
+      function endsAtPrompt(lines) {
+        for (var i = lines.length - 1; i >= 0; i--) {
+          var s = lines[i].trim();
+          if (s) return detectPromptReturned(s, S.shellCmd);
+        }
+        return false;
+      }
+
       function detectPromptReturned(data, shellCmd) {
         var clean = (data || '').trim();
         if (!clean) return false;
         return /(?:(?:\([^\)]+\)\s*)?(?:PS\s+)?[A-Za-z]:\\[\s\S]*|PS\s*)>$/i.test(clean) ||
                /^PS\s*>/i.test(clean) ||
                (clean.endsWith('>') && (clean.includes(':\\') || clean.includes('PS ') || clean.includes('PS>'))) ||
-               /[\w\-]+@[\w\-]+:.*[\$\#]\s*$/i.test(clean);
+               /[\w\-]+@[\w\-]+:.*[\$\#]\s*$/i.test(clean) ||
+               // "host:/path#" or "host:~$" (no user@ part), e.g. a minimal WSL distro's root shell.
+               /^[\w.\-]+:(?:~|\/)\S*\s?[\$\#]$/.test(clean);
       }
+
+      // ── Find in output ─────────────────────────────────────────────────
+      // Case-insensitive search over the rendered blocks (headings and output
+      // lines; the Copy buttons are skipped). The match is selected and scrolled
+      // into view; Enter / Shift+Enter step through matches, Escape closes the bar
+      // and returns focus to the command box.
+      var findBar = document.getElementById('find-bar');
+      var findInput = document.getElementById('find-input');
+      var findStatus = document.getElementById('find-status');
+      var findState = { text: '', matches: [], index: -1 };
+
+      function collectMatches(text) {
+        var res = [];
+        if (!text) return res;
+        var needle = text.toLowerCase();
+        var walker = document.createTreeWalker(logEl, NodeFilter.SHOW_TEXT, null);
+        var node;
+        while ((node = walker.nextNode())) {
+          var parent = node.parentElement;
+          if (parent && parent.closest('button')) continue;
+          var hay = node.nodeValue.toLowerCase();
+          var from = 0, at;
+          while ((at = hay.indexOf(needle, from)) !== -1) {
+            res.push({ node: node, start: at });
+            from = at + needle.length;
+          }
+        }
+        return res;
+      }
+
+      // The current match is marked with the CSS Custom Highlight API, not the
+      // document selection: selecting text inside a focusable command heading
+      // moves keyboard focus to it, and the rest of what the user types into the
+      // search box is lost.
+      var canHighlight = !!(window.CSS && CSS.highlights && window.Highlight);
+      function clearFindMark() {
+        if (canHighlight) CSS.highlights.delete('find-current');
+      }
+
+      function showMatch() {
+        var count = findState.matches.length;
+        clearFindMark();
+        if (count === 0) {
+          findStatus.textContent = findState.text ? 'No matches' : '';
+          if (findState.text) announce('No matches for ' + findState.text);
+          return;
+        }
+        var m = findState.matches[findState.index];
+        var range = document.createRange();
+        range.setStart(m.node, m.start);
+        range.setEnd(m.node, m.start + findState.text.length);
+        if (canHighlight) {
+          CSS.highlights.set('find-current', new Highlight(range));
+        } else {
+          var sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        if (m.node.parentElement) m.node.parentElement.scrollIntoView({ block: 'center' });
+        if (!findBar.hidden && document.activeElement !== findInput) findInput.focus({ preventScroll: true });
+        var status = 'Match ' + (findState.index + 1) + ' of ' + count;
+        findStatus.textContent = status;
+        announce(status + ': ' + (m.node.nodeValue || '').trim());
+      }
+
+      function runFind(backwards) {
+        var text = findInput.value;
+        if (text !== findState.text) {
+          findState.text = text;
+          findState.matches = collectMatches(text);
+          findState.index = backwards ? findState.matches.length - 1 : 0;
+        } else if (findState.matches.length > 0) {
+          var n = findState.matches.length;
+          findState.index = (findState.index + (backwards ? -1 : 1) + n) % n;
+        }
+        showMatch();
+      }
+
+      function openFind() {
+        findBar.hidden = false;
+        findState = { text: '', matches: [], index: -1 };
+        findStatus.textContent = '';
+        findInput.focus();
+        findInput.select();
+      }
+
+      function closeFind() {
+        if (findTypingTimer) { clearTimeout(findTypingTimer); findTypingTimer = null; }
+        findBar.hidden = true;
+        findStatus.textContent = '';
+        clearFindMark();
+      }
+
+      // Search once typing pauses, not on every keystroke: a screen reader would
+      // otherwise announce a result for each letter, and a long transcript is
+      // walked again for each one.
+      var FIND_TYPING_PAUSE_MS = 250;
+      var findTypingTimer = null;
+      function cancelPendingFind() {
+        if (findTypingTimer) { clearTimeout(findTypingTimer); findTypingTimer = null; }
+      }
+
+      findInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (findTypingTimer) { cancelPendingFind(); runFind(false); }   // search what was just typed
+          else runFind(e.shiftKey);
+        } else if (e.key === 'Escape') {
+          // The window-level handler below then returns focus to the command box.
+          cancelPendingFind();
+          closeFind();
+        }
+      });
+      findInput.addEventListener('input', function () {
+        cancelPendingFind();
+        findTypingTimer = setTimeout(function () { findTypingTimer = null; runFind(false); }, FIND_TYPING_PAUSE_MS);
+      });
+
+      // ── Shortcut helpers called by the host (Copy Output, Previous/Next Output) ──
+      function blockOutputText(block) {
+        var pre = block && block.querySelector('.command-output');
+        if (!pre) return '';
+        return pre.getAttribute('data-raw-content') || pre.textContent || '';
+      }
+
+      // Output of the most recent block that has any (a trailing empty block is skipped).
+      window.__nexusLatestOutput = function () {
+        var blocks = logEl.querySelectorAll('.command-block');
+        for (var i = blocks.length - 1; i >= 0; i--) {
+          var text = blockOutputText(blocks[i]);
+          if (text.trim()) return text;
+        }
+        return '';
+      };
+
+      // Move focus to the previous (-1) or next (+1) command heading, so a screen
+      // reader reads that block. Starts from the newest block.
+      window.__nexusFocusBlock = function (delta) {
+        var headings = logEl.querySelectorAll('.command-block .command-input');
+        if (headings.length === 0) { announce('No output yet.'); return; }
+        var idx = S.navIndex;
+        if (idx < 0 || idx >= headings.length) idx = delta < 0 ? headings.length : -1;
+        idx += delta;
+        if (idx < 0) { idx = 0; announce('First command.'); }
+        else if (idx >= headings.length) { idx = headings.length - 1; announce('Last command.'); }
+        S.navIndex = idx;
+        var h = headings[idx];
+        h.focus();
+        h.scrollIntoView({ block: 'start' });
+      };
 
       // ── Host bridge (replaces Electron IPC) ────────────────────────────
       // First char selects the channel:
       //   o = raw output, c = command-start, x = system message,
-      //   k = clear, s = set shell command (for prompt detection)
+      //   k = clear ("kreset": a new shell session, also reset the hidden terminal),
+      //   s = set shell command (for prompt detection), F = open the Find bar,
       //   i = interactive prompt configuration
       if (wv) {
         wv.addEventListener('message', function (e) {
@@ -530,7 +855,8 @@
             case 'c': startCommand(body); break;
             case 'e': case 'd': finalizeCurrentBlock(); break;
             case 'x': addOutputBlock('System', body); break;
-            case 'k': clearAll(); break;
+            case 'k': clearAll(body === 'reset'); break;
+            case 'F': if (body === 'close') closeFind(); else openFind(); break;
             case 's': if (body) S.shellCmd = body; break;
             case 'i': showInteractivePrompt(JSON.parse(body)); break;
           }
@@ -549,8 +875,14 @@
           if (!dlg || !dlg.open) {
             e.preventDefault();
             e.stopPropagation();
+            if (!findBar.hidden) closeFind();
             if (wv) wv.postMessage('f');
           }
+        } else if ((e.key === 'f' || e.key === 'F') && e.ctrlKey && !e.altKey && !e.shiftKey) {
+          // Ctrl+F while the output has focus (browser accelerator keys are off).
+          e.preventDefault();
+          e.stopPropagation();
+          openFind();
         } else if (e.key === 'Tab' && e.shiftKey) {
           var dlg = document.getElementById('dlg-interactive');
           if (!dlg || !dlg.open) {

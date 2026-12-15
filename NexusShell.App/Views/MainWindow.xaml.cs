@@ -32,8 +32,10 @@ namespace NexusShell.App.Views
 
             // Keystroke click as the user types into the command box.
             CommandInput.PreviewTextInput += (s, e) => _soundService.Play(AppSound.KeyType);
+            DataObject.AddPastingHandler(CommandInput, CommandInput_Pasting);
 
-            this.SizeChanged += MainWindow_SizeChanged;
+            // Terminal size: each tab's renderer (WebTerminal/terminal.html) measures
+            // its own grid and reports it through TerminalView → TerminalTabViewModel.Resize.
 
             // Apply defined shortcuts
             _viewModel.ApplyShortcuts(this);
@@ -197,7 +199,30 @@ namespace NexusShell.App.Views
                     FocusTerminalOutput();
                 }
             }
+            else if (CommandInput.Text.Length == 0
+                     && Keyboard.Modifiers != ModifierKeys.None
+                     && IsCaretKey(e.Key)
+                     && _viewModel.SelectedTab?.IsCommandRunning != true)
+            {
+                // A window shortcut on a key the text box uses for editing (Ctrl+Left /
+                // Ctrl+Right are Previous / Next Output by default) never reaches the
+                // window: the box handles the key first. With nothing typed there is
+                // nothing to edit, so run the shortcut instead.
+                foreach (var binding in InputBindings.OfType<KeyBinding>())
+                {
+                    if (binding.Key == e.Key && binding.Modifiers == Keyboard.Modifiers
+                        && binding.Command?.CanExecute(binding.CommandParameter) == true)
+                    {
+                        binding.Command.Execute(binding.CommandParameter);
+                        e.Handled = true;
+                        return;
+                    }
+                }
+            }
         }
+
+        private static bool IsCaretKey(Key key) =>
+            key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown;
 
         private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
         {
@@ -227,6 +252,12 @@ namespace NexusShell.App.Views
                     if (e.Key == Key.Enter || e.Key == Key.Return)
                     {
                         e.Handled = true;
+                        // Typed characters are streamed as they are typed and never reach
+                        // the box. Text that is in it got there another way (dictation,
+                        // an input method, assistive technology setting the value) and
+                        // has not been sent yet: send it before the Enter, not discard it.
+                        if (!string.IsNullOrEmpty(CommandInput.Text))
+                            tab.SendRawString(CommandInput.Text);
                         tab.SendRawInput(new byte[] { 0x0D });
                         CommandInput.Clear();
                         return;
@@ -397,6 +428,9 @@ namespace NexusShell.App.Views
             {
                 if (!CommandInput.IsFocused)
                 {
+                    // Handled here, so the output page never sees this Escape: close
+                    // its Find bar too (a no-op when the bar is not open).
+                    _viewModel.SelectedTab?.RequestRendererAction(NexusShell.App.Models.RendererAction.CloseFind);
                     FocusCommandInput();
                     e.Handled = true;
                 }
@@ -450,6 +484,19 @@ namespace NexusShell.App.Views
                 return;
             }
             _viewModel.OnCommandInputChanged(CommandInput.Text, CommandInput.CaretIndex);
+        }
+
+        // Paste (Ctrl+V, Shift+Insert, context menu) while a command runs: send the text
+        // to the program, as typing would, instead of leaving it in the box where Enter
+        // would discard it. Line breaks become Enter presses.
+        private void CommandInput_Pasting(object sender, DataObjectPastingEventArgs e)
+        {
+            var tab = _viewModel.SelectedTab;
+            if (tab == null || !tab.IsCommandRunning) return;
+
+            e.CancelCommand();
+            if (e.DataObject.GetData(DataFormats.UnicodeText, true) is not string text || text.Length == 0) return;
+            tab.SendRawString(text.Replace("\r\n", "\r").Replace('\n', '\r'));
         }
 
         private void CommandInput_PreviewTextInput(object sender, TextCompositionEventArgs e)
@@ -509,13 +556,6 @@ namespace NexusShell.App.Views
                 CommandInput.Focus();
                 CommandInput.CaretIndex = CommandInput.Text.Length;
             }
-        }
-
-        private void MainWindow_SizeChanged(object sender, SizeChangedEventArgs e)
-        {
-            // In multi-tab mode, resizing logic is complex as the view is inside a template.
-            // For now, we rely on the control's auto-flow.
-            // _viewModel.ResizeView(ActualWidth, ActualHeight);
         }
     }
 }

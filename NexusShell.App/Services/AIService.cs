@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using NexusShell.App.Interfaces;
 using NexusShell.App.Models;
+using NexusShell.Core;
 using System;
 using System.Collections.Generic;
 using System.Net.Http;
@@ -19,8 +20,16 @@ namespace NexusShell.App.Services
         private const int MaxChatHistoryMessages   = 22; // system + 10 pairs
         private const int KeepRecentPairs          = 10;
 
-        private const string GroqEndpoint = "https://api.groq.com/openai/v1/chat/completions";
-        private const string DefaultModel  = "llama-3.3-70b-versatile";
+        private const string GroqEndpoint       = "https://api.groq.com/openai/v1/chat/completions";
+        private const string GroqModelsEndpoint = "https://api.groq.com/openai/v1/models";
+
+        // Reasoning models (gpt-oss) generate their reasoning before the answer, inside the
+        // same completion budget, so they get this many extra tokens on top of each limit.
+        private const int ReasoningTokenAllowance = 1024;
+
+        // What "auto" uses after Groq refused GroqModels.DefaultModel for this key
+        // (null = still the default). Lives for the app session only.
+        private volatile string? _autoModel;
 
         private readonly IConfigManager _configManager;
         private readonly IHttpClientFactory _httpClientFactory;
@@ -53,11 +62,12 @@ namespace NexusShell.App.Services
             }
         }
 
-        private string GetCurrentModel()
+        private (string Model, bool IsAuto) GetCurrentModel()
         {
-            var settings = _configManager.Load();
-            var model = settings.AI.Model;
-            return (string.IsNullOrEmpty(model) || model == "auto") ? DefaultModel : model;
+            var model = _configManager.Load().AI.Model;
+            return (string.IsNullOrEmpty(model) || model == "auto")
+                ? (_autoModel ?? GroqModels.DefaultModel, true)
+                : (model, false);
         }
 
         private string GetLanguageInstruction()
@@ -70,27 +80,88 @@ namespace NexusShell.App.Services
 
         // ── Core HTTP call ───────────────────────────────────────────────────────
 
+        /// <summary>The answer text, or (Success = false) a message saying why there is none.</summary>
+        private readonly record struct GroqReply(bool Success, string Text);
+
+        private readonly record struct ChatAttempt(GroqReply Reply, bool ModelNotFound);
+
+        // For the features that show the AI's text as-is (explain, summarize, chat):
+        // a failure message is shown in place of the answer.
         private async Task<string> CallGroqAsync(
             List<Dictionary<string, string>> messages,
             int maxTokens,
             double temperature,
             CancellationToken ct)
+            => (await CallGroqCoreAsync(messages, maxTokens, temperature, ct)).Text;
+
+        private async Task<GroqReply> CallGroqCoreAsync(
+            List<Dictionary<string, string>> messages,
+            int maxTokens,
+            double temperature,
+            CancellationToken ct)
         {
-            var settings = _configManager.Load();
-            var apiKey = settings.AI.ApiKey;
-
+            var apiKey = _configManager.Load().AI.ApiKey;
             if (string.IsNullOrWhiteSpace(apiKey))
-                return "AI Service is not configured. Please add your Groq API key in Settings.";
+                return new(false, "AI Service is not configured. Please add your Groq API key in Settings.");
 
-            var model = GetCurrentModel();
+            var (model, isAuto) = GetCurrentModel();
 
-            var requestBody = new
+            try
             {
-                model       = model,
-                messages    = messages,
-                max_tokens  = maxTokens,
-                temperature = temperature
+                var http = _httpClientFactory.CreateClient("groq");
+                var attempt = await SendChatAsync(http, apiKey, model, messages, maxTokens, temperature, ct);
+
+                // Groq retires models on a schedule. "auto" must keep working when its model
+                // goes: ask Groq which models this key can use and retry once with the best.
+                if (attempt.ModelNotFound && isAuto)
+                {
+                    var fallback = await ResolveAutoModelAsync(http, apiKey, model, ct);
+                    if (fallback != null)
+                    {
+                        _logger.LogWarning("Groq model {Model} is not available to this API key; \"auto\" now uses {Fallback}.",
+                            model, fallback);
+                        _autoModel = fallback;
+                        attempt = await SendChatAsync(http, apiKey, fallback, messages, maxTokens, temperature, ct);
+                    }
+                }
+
+                return attempt.Reply;
+            }
+            catch (TaskCanceledException)
+            {
+                return new(false, "Request timed out. The server may be busy — please try again.");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error calling Groq API.");
+                return new(false, $"Error: {ex.Message}");
+            }
+        }
+
+        private async Task<ChatAttempt> SendChatAsync(
+            HttpClient http,
+            string apiKey,
+            string model,
+            List<Dictionary<string, string>> messages,
+            int maxTokens,
+            double temperature,
+            CancellationToken ct)
+        {
+            bool reasoning = GroqModels.IsReasoningModel(model);
+            var requestBody = new Dictionary<string, object>
+            {
+                ["model"]       = model,
+                ["messages"]    = messages,
+                ["max_tokens"]  = reasoning ? maxTokens + ReasoningTokenAllowance : maxTokens,
+                ["temperature"] = temperature,
             };
+            if (reasoning)
+            {
+                // Short terminal answers need little deliberation, and the reasoning text is
+                // never shown, so ask for low effort and leave it out of the response.
+                requestBody["reasoning_effort"]  = "low";
+                requestBody["include_reasoning"] = false;
+            }
 
             var json = JsonSerializer.Serialize(requestBody);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
@@ -98,40 +169,72 @@ namespace NexusShell.App.Services
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
+            using var response = await http.SendAsync(request, ct);
+            var responseText = await response.Content.ReadAsStringAsync(ct);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                int status = (int)response.StatusCode;
+                _logger.LogError("Groq API error {Status}: {Body}", response.StatusCode, responseText);
+
+                if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+                    return new(new(false, "Invalid API Key. Please check your Groq API key in Settings."), false);
+
+                bool modelNotFound = GroqModels.IsModelNotFound(status, responseText);
+                string? detail = GroqModels.ExtractErrorMessage(responseText);
+                string message = modelNotFound
+                    ? $"The AI model '{model}' is not available for your Groq API key. " +
+                      "Choose another model in Settings (AI), or select \"auto\"." +
+                      (detail != null ? $"\n\nGroq says: {detail}" : string.Empty)
+                    : $"API Error {status}: {detail ?? response.ReasonPhrase}. Check your API key and model in Settings.";
+                return new(new(false, message), modelNotFound);
+            }
+
+            using var doc = JsonDocument.Parse(responseText);
+            var choice = doc.RootElement.GetProperty("choices")[0];
+            string? answer = choice.GetProperty("message").TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.String
+                ? c.GetString()
+                : null;
+
+            if (string.IsNullOrWhiteSpace(answer))
+            {
+                string? finish = choice.TryGetProperty("finish_reason", out var f) && f.ValueKind == JsonValueKind.String
+                    ? f.GetString()
+                    : null;
+                return new(new(false, finish == "length"
+                    ? "The AI reached its length limit before answering. Please try again."
+                    : "No response from AI."), false);
+            }
+
+            return new(new(true, answer), false);
+        }
+
+        // GET /models lists the models this key may use; GroqModels.PickAutoModel chooses one.
+        private async Task<string?> ResolveAutoModelAsync(HttpClient http, string apiKey, string failedModel, CancellationToken ct)
+        {
             try
             {
-                var http = _httpClientFactory.CreateClient("groq");
-                var response = await http.SendAsync(request, ct);
+                using var request = new HttpRequestMessage(HttpMethod.Get, GroqModelsEndpoint);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
+                using var response = await http.SendAsync(request, ct);
                 if (!response.IsSuccessStatusCode)
                 {
-                    var err = await response.Content.ReadAsStringAsync(ct);
-                    _logger.LogError("Groq API error {Status}: {Body}", response.StatusCode, err);
-
-                    if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-                    {
-                        return "Invalid API Key. Please check your Groq API key in Settings.";
-                    }
-
-                    return $"API Error {(int)response.StatusCode}: {response.ReasonPhrase}. Check your API key and endpoint in Settings.";
+                    _logger.LogWarning("Could not list Groq models: HTTP {Status}.", (int)response.StatusCode);
+                    return null;
                 }
 
-                var responseJson = await response.Content.ReadAsStringAsync(ct);
-                using var doc = JsonDocument.Parse(responseJson);
-                return doc.RootElement
-                          .GetProperty("choices")[0]
-                          .GetProperty("message")
-                          .GetProperty("content")
-                          .GetString() ?? "No response from AI.";
+                var body = await response.Content.ReadAsStringAsync(ct);
+                var picked = GroqModels.PickAutoModel(body, exclude: failedModel);
+                if (picked == null)
+                    _logger.LogWarning("Groq lists no chat model this API key can use.");
+                return picked;
             }
-            catch (TaskCanceledException)
+            catch (HttpRequestException ex)
             {
-                return "Request timed out. The server may be busy — please try again.";
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error calling Groq API.");
-                return $"Error: {ex.Message}";
+                _logger.LogWarning(ex, "Could not list Groq models.");
+                return null;
             }
         }
 
@@ -260,7 +363,10 @@ namespace NexusShell.App.Services
         public async Task<string> GetCommandFromNaturalLanguageAsync(
             string userRequest, string systemContext, CancellationToken ct = default)
         {
-            if (!IsConfigured) return "AI Service is not configured.";
+            // Failures throw instead of returning text: the result goes into the command box,
+            // where an error message could be run as a command.
+            if (!IsConfigured)
+                throw new AIServiceException("AI Service is not configured. Please add your Groq API key in Settings.");
 
             var systemMessage =
                 "You are an expert Windows shell command assistant embedded inside NexusShell terminal.\n" +
@@ -294,9 +400,15 @@ namespace NexusShell.App.Services
 
             _commandMessages.Add(new() { ["role"] = "user", ["content"] = "Generate the exact shell command for: " + userRequest });
 
-            var reply = await CallGroqAsync(_commandMessages, maxTokens: 256, temperature: 0.1, ct);
+            var reply = await CallGroqCoreAsync(_commandMessages, maxTokens: 256, temperature: 0.1, ct);
+            if (!reply.Success)
+            {
+                // Keep the failed request out of the conversation so the next one starts clean.
+                _commandMessages.RemoveAt(_commandMessages.Count - 1);
+                throw new AIServiceException(reply.Text);
+            }
 
-            _commandMessages.Add(new() { ["role"] = "assistant", ["content"] = reply });
+            _commandMessages.Add(new() { ["role"] = "assistant", ["content"] = reply.Text });
 
             // Prune: keep system + last KeepRecentPairs*2 messages
             if (_commandMessages.Count > MaxChatHistoryMessages)
@@ -305,7 +417,10 @@ namespace NexusShell.App.Services
                 _commandMessages.RemoveRange(1, removeCount);
             }
 
-            return CleanGeneratedCommand(reply);
+            var command = CleanGeneratedCommand(reply.Text);
+            if (string.IsNullOrWhiteSpace(command))
+                throw new AIServiceException("The AI returned an empty command. Please rephrase the request.");
+            return command;
         }
 
         // ── Explain Output ───────────────────────────────────────────────────────

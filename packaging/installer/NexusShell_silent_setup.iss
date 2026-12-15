@@ -1,8 +1,6 @@
 ; NexusShell Inno Setup Script (Silent Installer for Winget & Automated Upgrades)
 #define MyAppName "NexusShell"
-#ifndef MyAppVersion
-  #define MyAppVersion "4.1.1"
-#endif
+#include "version.iss"
 #define MyAppPublisher "Farid Mohammed & Mohammed Khaled"
 #define MyAppURL "https://github.com/Mohammedkhaled96/NexusShell"
 #define MyAppExeName "NexusShell.App.exe"

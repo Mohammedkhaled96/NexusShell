@@ -1,5 +1,5 @@
 using System.Collections.Generic;
-using NexusShell.App.Models;
+using NexusShell.Core;
 
 namespace NexusShell.App.Interfaces
 {

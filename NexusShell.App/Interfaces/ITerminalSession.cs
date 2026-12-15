@@ -15,7 +15,18 @@ namespace NexusShell.App.Interfaces
         /// </summary>
         void WriteRawInput(byte[] data);
         int ProcessId { get; }
-        bool HasChildProcesses();
+
+        /// <summary>
+        /// True when the shell has a child process other than those in <paramref name="ignore"/>.
+        /// </summary>
+        bool HasChildProcesses(IReadOnlySet<int>? ignore = null);
+
+        /// <summary>
+        /// Process ids of the shell's current children. Taken when a command starts, so
+        /// processes that were already there (wsl.exe's own session process, a program a
+        /// previous command left running) do not keep the new command marked as running.
+        /// </summary>
+        IReadOnlySet<int> GetChildProcessIds();
         void Refresh();
     }
 }

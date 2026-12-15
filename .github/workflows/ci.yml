@@ -30,6 +30,37 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      # The product version is written in exactly two places: Directory.Build.props
+      # (<NexusShellVersion>, every assembly) and packaging/installer/version.iss
+      # (MyAppVersion, both installers). Fail fast when one is bumped alone.
+      - name: Check version consistency
+        shell: pwsh
+        run: |
+          $props = Get-Content Directory.Build.props -Raw
+          if ($props -notmatch '<NexusShellVersion>\s*([^<\s]+)\s*</NexusShellVersion>') {
+            throw 'No <NexusShellVersion> found in Directory.Build.props.'
+          }
+          $propsVersion = $Matches[1]
+
+          $iss = Get-Content packaging/installer/version.iss -Raw
+          if ($iss -notmatch '#define\s+MyAppVersion\s+"([^"]+)"') {
+            throw 'No #define MyAppVersion found in packaging/installer/version.iss.'
+          }
+          $issVersion = $Matches[1]
+
+          Write-Host "Directory.Build.props        : $propsVersion"
+          Write-Host "packaging/installer/version.iss: $issVersion"
+          if ($propsVersion -ne $issVersion) {
+            throw "Version mismatch: Directory.Build.props has $propsVersion but packaging/installer/version.iss has $issVersion. Bump both together."
+          }
+
+      # Repository rules from AGENTS.md: requireAdministrator kept, every
+      # NexusShell.Core file linked into the app, no WPF in Core, docs links resolve.
+      # Build and tests run in the steps below.
+      - name: Repository checks
+        shell: powershell
+        run: .\eng\quality-check.ps1 -SkipBuild -SkipTests
+
       # --locked-mode fails if packages.lock.json does not match the project
       # files, so a package version can never drift between machines.
       - name: Restore (locked)
@@ -38,8 +69,12 @@ jobs:
       - name: Build
         run: dotnet build NexusShell.sln -c Release --no-restore
 
+      # NexusShell.Tests (xUnit) covers the NexusShell.Core logic: the flow catalog and
+      # flow commands, prompt scanning, Groq model selection and the API Tester secret
+      # transform. Normal verbosity prints each test and the pass/fail counts, so a
+      # run that silently tests nothing is visible in the log.
       - name: Test
-        run: dotnet test NexusShell.sln -c Release --no-build
+        run: dotnet test NexusShell.sln -c Release --no-build --logger "console;verbosity=normal"
 
       - name: Upload build output
         uses: actions/upload-artifact@v4

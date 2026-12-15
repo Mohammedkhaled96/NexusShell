@@ -524,9 +524,11 @@ namespace NexusShell.App.ViewModels
                 ResponseHeadersText   = string.Join("\n", response.Headers.Select(kvp => $"{kvp.Key}: {kvp.Value}"));
                 ResponseCookiesText   = string.Join("\n", response.Cookies.Select(kvp => $"{kvp.Key}: {kvp.Value}"));
 
+                // ✓ only for 2xx: a 404 or 500 is a response, but not a success.
+                string mark = response.IsSuccess ? "✓" : response.StatusCode >= 400 ? "✗" : "•";
                 StatusMessage = response.StatusCode == 0
                     ? $"✗ {response.StatusDescription}"
-                    : $"✓ {response.StatusCode} {response.StatusDescription}  ·  {response.ResponseTimeMs} ms  ·  {response.FormattedSize}";
+                    : $"{mark} {response.StatusCode} {response.StatusDescription}  ·  {response.ResponseTimeMs} ms  ·  {response.FormattedSize}";
 
                 AddToHistory(response);
                 RefreshCodeSnippet();

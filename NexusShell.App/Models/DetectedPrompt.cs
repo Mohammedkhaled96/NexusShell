@@ -20,7 +20,8 @@ namespace NexusShell.App.Models
 
     /// <summary>
     /// Represents an interactive prompt detected in terminal output.
-    /// Created by <see cref="Services.InteractivePromptDetector"/> and consumed by
+    /// Built by <see cref="ViewModels.TerminalTabViewModel.HandleJsPromptDetected"/> from the
+    /// prompt the renderer (WebTerminal/terminal.html) reports, and consumed by
     /// <see cref="ViewModels.TerminalTabViewModel"/> to show the Interactive Screen overlay.
     /// </summary>
     public sealed class DetectedPrompt

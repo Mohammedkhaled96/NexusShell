@@ -19,9 +19,14 @@
 #  does, but pinnable by digest and pullable through a registry.
 #
 #  The binaries come from the host, because WPF cannot be compiled on Linux: the
-#  Windows Desktop SDK is Windows-only. docker/publish.ps1 runs `dotnet publish`
-#  on the host first. To compile inside a container instead, switch Docker
-#  Desktop to Windows containers and use docker/Dockerfile.build.
+#  Windows Desktop SDK is Windows-only. Publish on a Windows host first, into the
+#  folder this image copies from, then build the image (see README, "Docker"):
+#
+#      dotnet publish NexusShell.App/NexusShell.App.csproj -c Release -r win-x64 --self-contained true -o artifacts/publish/win-x64
+#      docker build --build-arg NEXUSSHELL_VERSION=<version> -t mohammedkhaledmahmoud/nexusshell:<version> .
+#
+#  To compile inside a container instead, switch Docker Desktop to Windows
+#  containers and use docker/Dockerfile.build.
 # ============================================================================
 
 # Alpine, not scratch: the entrypoint needs a shell to copy the payload out and
@@ -29,8 +34,10 @@
 # reproducible even if the alpine:3.22 tag is moved later.
 FROM alpine:3.22@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1
 
-# Supplied by docker/publish.ps1, which reads VERSION out of NexusShell.App.csproj
-# so the tag can never disagree with the assembly it contains.
+# Pass --build-arg NEXUSSHELL_VERSION=<version> when building. It must match
+# <NexusShellVersion> in Directory.Build.props, the version compiled into the
+# assemblies, so the label and tag agree with the build the image carries. The
+# default below is only a fallback for a build without the argument.
 ARG NEXUSSHELL_VERSION=4.1.1
 ARG BUILD_DATE
 ARG VCS_REF

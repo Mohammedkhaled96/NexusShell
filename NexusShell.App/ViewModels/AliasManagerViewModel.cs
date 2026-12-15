@@ -7,7 +7,7 @@ using NexusShell.App.Models;
 
 namespace NexusShell.App.ViewModels
 {
-    public class AliasManagerViewModel : ViewModelBase
+    public class AliasManagerViewModel : ViewModelBase, IHasUnsavedChanges
     {
         private readonly IConfigManager _configManager;
         private AppSettings _settings;
@@ -30,6 +30,7 @@ namespace NexusShell.App.ViewModels
             _configManager = configManager;
             _settings = _configManager.Load();
             Aliases = new ObservableCollection<AliasConfig>(_settings.Aliases);
+            _savedJson = CurrentJson();
 
             AddAliasCommand = new RelayCommand(_ => 
             {
@@ -43,11 +44,24 @@ namespace NexusShell.App.ViewModels
                 if (SelectedAlias != null) Aliases.Remove(SelectedAlias);
             }, _ => SelectedAlias != null);
 
-            SaveCommand = new RelayCommand(_ => 
-            {
-                _settings.Aliases = Aliases.ToList();
-                _configManager.Save(_settings);
-            });
+            SaveCommand = new RelayCommand(_ => SaveChanges());
+        }
+
+        // The list as last loaded or saved, to tell whether there is anything to save.
+        private string _savedJson = string.Empty;
+        private string CurrentJson() => System.Text.Json.JsonSerializer.Serialize(Aliases.ToList());
+
+        public bool HasUnsavedChanges => CurrentJson() != _savedJson;
+
+        public void SaveChanges()
+        {
+            // Re-read the file, so settings changed elsewhere while this window was
+            // open (Settings, other managers) are not overwritten with older values.
+            _settings = _configManager.Load();
+            _settings.Aliases = Aliases.ToList();
+            _configManager.Save(_settings);
+            _savedJson = CurrentJson();
+            NexusShell.App.Services.ScreenReaderAnnouncer.Speak("Aliases saved.");
         }
     }
 }
