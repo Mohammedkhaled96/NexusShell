@@ -1,4 +1,5 @@
 using NexusShell.App.Commands;
+using NexusShell.Core;
 using System.Windows.Input;
 
 namespace NexusShell.App.ViewModels
@@ -62,12 +63,19 @@ namespace NexusShell.App.ViewModels
 "- AI Settings: Manage API keys, models, and response language.\n" +
 "\n" +
 "[ MANAGERS MENU (Alt + M) ]\n" +
+"- Flows: Install, update and uninstall developer tools (Git, Node.js,\n" +
+"  Python, AI and cloud CLIs) and run quick system checks. Tools are\n" +
+"  grouped by category with their installed version. Type to search,\n" +
+"  press Enter on a tool to reach its action buttons, and progress\n" +
+"  is announced while a flow runs.\n" +
 "- Shortcut Manager: Customize all keyboard hotkeys.\n" +
 "- Snippet Manager: Store and reuse complex command blocks.\n" +
 "- Alias Manager: Create short triggers for long commands.\n" +
 "- Theme Manager: Change the visual styling of the terminal.\n" +
 "- SSH Manager: Manage remote server connections securely.\n" +
-"- Environment Variables: Edit system and user variables directly.\n" +
+"- Environment Variables: Set variables for NexusShell and the tabs it\n" +
+"  opens next. Changes last until NexusShell closes; the variables\n" +
+"  saved in Windows are not changed.\n" +
 "- API Tester: Full Postman-style HTTP client (see section 4).\n" +
 "\n" +
 "[ SHELL MENU (Alt + H) ]\n" +
@@ -237,7 +245,7 @@ namespace NexusShell.App.ViewModels
 "7. SUPPORT & CREDITS\n" +
 "--------------------------------------------------\n" +
 "Developers: Mohammed Khaled & Farid Mohammed\n" +
-"Version 4.1.1 - Built for Performance and Accessibility.\n" +
+"Version " + AppInfo.VersionShort + " - Built for Performance and Accessibility.\n" +
 "Thank you for using NexusShell!\n";
         }
     }

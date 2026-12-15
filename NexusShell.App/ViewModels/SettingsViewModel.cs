@@ -2,6 +2,7 @@ using NexusShell.App.Commands;
 using NexusShell.App.Interfaces;
 using NexusShell.App.Models;
 using NexusShell.App.Services;
+using NexusShell.Core;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -136,14 +137,12 @@ namespace NexusShell.App.ViewModels
         private string _aiLanguage = "English";
         public string AILanguage { get => _aiLanguage; set => SetProperty(ref _aiLanguage, value); }
 
-        public List<string> AvailableModels { get; } = new List<string>
-        {
-            "auto",
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
-            "mixtral-8x7b-32768",
-            "gemma2-9b-it"
-        };
+        // "auto" plus Groq's current production chat models. The previous entries
+        // (llama-3.3-70b-versatile, llama-3.1-8b-instant, mixtral-8x7b-32768, gemma2-9b-it)
+        // have all been retired by Groq. A model saved by an older version is added back
+        // at load time, so it stays visible and selected until the user changes it.
+        public List<string> AvailableModels { get; } =
+            new List<string> { "auto" }.Concat(GroqModels.SelectableModels).ToList();
 
         public List<string> AvailableLanguages { get; } = new List<string>
         {
@@ -202,7 +201,9 @@ namespace NexusShell.App.ViewModels
 
             // AI
             _aiApiKey = _originalSettings.AI?.ApiKey ?? "";
-            _aiModel = _originalSettings.AI?.Model ?? "auto";
+            _aiModel = string.IsNullOrWhiteSpace(_originalSettings.AI?.Model) ? "auto" : _originalSettings.AI!.Model;
+            if (!AvailableModels.Contains(_aiModel))
+                AvailableModels.Add(_aiModel);
             _aiLanguage = _originalSettings.AI?.Language ?? "English";
 
             // Collections

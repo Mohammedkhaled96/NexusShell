@@ -9,6 +9,9 @@ namespace NexusShell.App.Models
         public string Command { get; set; } = "powershell.exe";
         public string Arguments { get; set; } = "-NoLogo -NoProfile";
         public string IconPath { get; set; } = ""; // Future use
+
+        // Lists and screen readers name an item by its ToString().
+        public override string ToString() => Name;
     }
 
     public class AIConfig
@@ -66,7 +69,8 @@ namespace NexusShell.App.Models
         public List<AliasConfig> Aliases { get; set; } = new List<AliasConfig>
         {
             new AliasConfig { Trigger = "gs", Command = "git status" },
-            new AliasConfig { Trigger = "ll", Command = "ls -la" }
+            // PowerShell is the default shell; "ls -la" fails there ("-la" is not a parameter).
+            new AliasConfig { Trigger = "ll", Command = "Get-ChildItem -Force" }
         };
 
         public List<Snippet> Snippets { get; set; } = new List<Snippet>();
@@ -88,23 +92,12 @@ namespace NexusShell.App.Models
         public double FontSize { get; set; } = 18.0;
         public string TextColor { get; set; } = "#CCCCCC";
         public string BackgroundColor { get; set; } = "#1E1E1E";
-        
-        public List<string> NoiseBlacklist { get; set; } = new List<string>
-        {
-            "Using: 1 GEMINI.md",
-            "esc to cancel",
-            @"Queued \(press",
-            "Termination Reason",
-            "^>$",
-            @"^D:\\.*NexusShell"
-        };
 
         public bool AutoCheckUpdates { get; set; } = true;
         public bool EnableSuggestions { get; set; } = true;
         public bool ShowShellHeader { get; set; } = true;
         public bool RunOnStartup { get; set; } = false;
         public bool IsAlwaysOnTop { get; set; } = false;
-        public bool QuakeMode { get; set; } = false;
         public bool EnableDirectoryContext { get; set; } = true;
         public bool EnableSoundEffects { get; set; } = true;
         public double SoundEffectsVolume { get; set; } = 0.6;

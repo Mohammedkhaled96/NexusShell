@@ -54,6 +54,9 @@ namespace NexusShell.App.Models
         public string Key       { get => _key;       set => SetProperty(ref _key,       value); }
         public string Value     { get => _value;     set => SetProperty(ref _value,     value); }
         public bool   IsEnabled { get => _isEnabled; set => SetProperty(ref _isEnabled, value); }
+
+        // Lists and screen readers name an item by its ToString(). Only the key: values can be tokens.
+        public override string ToString() => string.IsNullOrWhiteSpace(Key) ? "Empty header" : Key;
     }
 
     public class ApiParameter : ObservableModel
@@ -65,6 +68,8 @@ namespace NexusShell.App.Models
         public string Key       { get => _key;       set => SetProperty(ref _key,       value); }
         public string Value     { get => _value;     set => SetProperty(ref _value,     value); }
         public bool   IsEnabled { get => _isEnabled; set => SetProperty(ref _isEnabled, value); }
+
+        public override string ToString() => string.IsNullOrWhiteSpace(Key) ? "Empty parameter" : Key;
     }
 
     public class ApiAuth
@@ -87,6 +92,8 @@ namespace NexusShell.App.Models
         public string           BodyContent      { get; set; } = string.Empty;
         public string           PreRequestScript { get; set; } = string.Empty;
         public string           TestScript       { get; set; } = string.Empty;
+
+        public override string ToString() => $"{Method} {Name}";
     }
 
     public class ApiFolder : ObservableModel
@@ -123,6 +130,8 @@ namespace NexusShell.App.Models
                 return _items;
             }
         }
+
+        public override string ToString() => Name;
     }
 
     public class ApiCollection : ObservableModel
@@ -159,6 +168,8 @@ namespace NexusShell.App.Models
                 return _items;
             }
         }
+
+        public override string ToString() => Name;
     }
 
     public class ApiResponse
@@ -189,5 +200,7 @@ namespace NexusShell.App.Models
         public int            StatusCode      { get; set; }
         public long           ResponseTimeMs  { get; set; }
         public ApiRequest     RequestSnapshot { get; set; } = new();
+
+        public override string ToString() => $"{Method} {Url}, status {StatusCode}";
     }
 }

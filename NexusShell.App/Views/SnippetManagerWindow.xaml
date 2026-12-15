@@ -67,8 +67,9 @@
         </DockPanel>
 
         <!-- Right Panel: Edit Form -->
-        <StackPanel Grid.Column="1"
-                    IsEnabled="{Binding SelectedSnippet, Converter={StaticResource NullToBoolConverter}}">
+        <!-- Fields need a selection; Save is always available, so deletions can be saved. -->
+        <StackPanel Grid.Column="1">
+          <StackPanel IsEnabled="{Binding SelectedSnippet, Converter={StaticResource NullToBoolConverter}}">
 
             <TextBlock x:Name="NameLabel" Text="Name:" Foreground="#CCCCCC" Margin="0,0,0,4"/>
             <TextBox Text="{Binding SelectedSnippet.Name, UpdateSourceTrigger=PropertyChanged}"
@@ -93,6 +94,7 @@
                      BorderBrush="#555555" BorderThickness="1" TabIndex="6"
                      AutomationProperties.LabeledBy="{Binding ElementName=CmdLabel}"
                      AutomationProperties.HelpText="Enter the full shell command for this snippet. Can be multi-line."/>
+          </StackPanel>
 
             <Button Content="_Save All Changes" Command="{Binding SaveCommand}"
                     Style="{StaticResource DarkBtn}"

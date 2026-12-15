@@ -2,7 +2,8 @@ using Microsoft.Extensions.Logging;
 using NexusShell.App.Commands;
 using NexusShell.App.Interfaces;
 using NexusShell.App.Models;
-using NexusShell.App.Services; // Added using
+using NexusShell.App.Services;
+using NexusShell.Core;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -10,7 +11,6 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
@@ -28,7 +28,6 @@ namespace NexusShell.App.ViewModels
         private readonly IConfigManager _configManager;
         private readonly IWindowService _windowService;
         private readonly IDialogService _dialogService;
-        private readonly IOutputHistoryService _outputHistory;
         private readonly ISuggestionService _suggestionService;
         private readonly IAIService _aiService;
         private readonly IInteractiveScreenService _interactiveScreenService;
@@ -55,6 +54,13 @@ namespace NexusShell.App.ViewModels
             get => _selectedProfile;
             set => SetProperty(ref _selectedProfile, value);
         }
+
+        /// <summary>
+        /// The shell that is running now: the active tab's profile (which the Shell menu
+        /// changes), falling back to the default profile before a tab exists.
+        /// Commands generated for the user (Ask AI, Flows) must target this one.
+        /// </summary>
+        public ShellProfile ActiveProfile => SelectedTab?.Profile ?? SelectedProfile;
 
         // Authentic Dynamic PowerShell Suggestions
         public ObservableCollection<CompletionItem> Suggestions { get; } = new ObservableCollection<CompletionItem>();
@@ -238,6 +244,9 @@ namespace NexusShell.App.ViewModels
         public ICommand OpenApiTesterCommand { get; }
         public ICommand OpenFlowsManagerCommand { get; }
         public ICommand ReadScreenCommand { get; }
+        public ICommand CopyOutputCommand { get; }
+        public ICommand PreviousOutputCommand { get; }
+        public ICommand NextOutputCommand { get; }
 
         /// <summary>
         /// Raised when an accessibility re-read is requested. <c>MainWindow</c> handles
@@ -289,8 +298,7 @@ namespace NexusShell.App.ViewModels
 
         public MainViewModel(
             IConfigManager configManager, 
-            IWindowService windowService, 
-            IOutputHistoryService outputHistory, 
+            IWindowService windowService,
             IDialogService dialogService,
             ISuggestionService suggestionService,
             IAIService aiService,
@@ -302,7 +310,6 @@ namespace NexusShell.App.ViewModels
         {
             _configManager = configManager;
             _windowService = windowService;
-            _outputHistory = outputHistory;
             _dialogService = dialogService;
             _suggestionService = suggestionService;
             _aiService = aiService;
@@ -363,11 +370,13 @@ namespace NexusShell.App.ViewModels
             OpenApiTesterCommand = new RelayCommand(_ => _windowService.ShowApiTesterWindow());
             OpenFlowsManagerCommand = new RelayCommand(_ => _windowService.ShowFlowsManagerWindow());
             ReadScreenCommand = new RelayCommand(ExecuteReadScreen);
+            CopyOutputCommand     = new RelayCommand(_ => SelectedTab?.RequestRendererAction(RendererAction.CopyLatestOutput), _ => SelectedTab != null);
+            PreviousOutputCommand = new RelayCommand(_ => SelectedTab?.RequestRendererAction(RendererAction.PreviousBlock),    _ => SelectedTab != null);
+            NextOutputCommand     = new RelayCommand(_ => SelectedTab?.RequestRendererAction(RendererAction.NextBlock),        _ => SelectedTab != null);
 
             if (HttpClient.DefaultRequestHeaders.UserAgent.Count == 0)
             {
-                var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "1.0.0";
-                HttpClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("NexusShell", version));
+                HttpClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("NexusShell", AppInfo.VersionShort));
             }
 
             LoadAndApplySettings();
@@ -392,91 +401,126 @@ namespace NexusShell.App.ViewModels
             await ExecuteSilentUpdateCheck();
         }
 
+        // ── Update check (GitHub releases) ─────────────────────────────────────
+        // One fetch/parse path shared by the silent start-up check and the
+        // Help > Check for Updates menu item; only the reporting differs.
+
+        // /releases (not /releases/latest) so pre-releases count and the "latest"
+        // endpoint's caching/filtering cannot hide a newer build.
+        private const string ReleasesApiUrl = "https://api.github.com/repos/Mohammedkhaled96/NexusShell/releases";
+
+        private sealed record UpdateRelease(Version Version, string TagName, string DownloadUrl, string Changelog);
+
+        /// <summary>
+        /// Fetches the newest release. Returns <c>null</c> when the repository has no
+        /// releases. Throws <see cref="HttpRequestException"/> (carrying the status code)
+        /// on a non-success response and <see cref="FormatException"/> when the tag is
+        /// not a version.
+        /// </summary>
+        private static async Task<UpdateRelease?> FetchLatestReleaseAsync()
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, ReleasesApiUrl);
+            using HttpResponseMessage response = await HttpClient.SendAsync(request);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"GitHub returned {(int)response.StatusCode} ({response.StatusCode}).",
+                    inner: null,
+                    statusCode: response.StatusCode);
+            }
+
+            string content = await response.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(content);
+            var root = doc.RootElement;
+
+            if (root.ValueKind != JsonValueKind.Array || root.GetArrayLength() == 0) return null;
+
+            var latestRelease = root[0];
+            string tagName = latestRelease.TryGetProperty("tag_name", out var tagEl)
+                ? tagEl.GetString() ?? string.Empty
+                : string.Empty;
+
+            if (!TryParseReleaseVersion(tagName, out Version version))
+                throw new FormatException($"Could not parse the release version '{tagName}'.");
+
+            string changelog = latestRelease.TryGetProperty("body", out var bodyEl)
+                ? bodyEl.GetString() ?? string.Empty
+                : string.Empty;
+
+            return new UpdateRelease(version, tagName, TryGetFirstAssetUrl(latestRelease), changelog);
+        }
+
+        /// <summary>"v4.2.0-beta" → 4.2.0: trims a leading v/V, cuts a -suffix, then parses.</summary>
+        private static bool TryParseReleaseVersion(string tag, out Version version)
+        {
+            string text = tag.Trim().TrimStart('v', 'V');
+            int dash = text.IndexOf('-');
+            if (dash >= 0) text = text.Substring(0, dash);
+
+            // Version.TryParse's out parameter is Version?; go through a local so the
+            // non-null out contract holds for the nullable analysis.
+            if (Version.TryParse(text, out Version? parsed))
+            {
+                version = parsed;
+                return true;
+            }
+
+            version = new Version(0, 0, 0, 0);
+            return false;
+        }
+
+        private static string FormatUpdateInfo(UpdateRelease release) =>
+            "A new version of NexusShell is available!\n\n" +
+            $"VERSION: {release.TagName}\n\n" +
+            $"CHANGELOG:\n{release.Changelog}";
+
         private async Task ExecuteSilentUpdateCheck()
         {
             try
             {
                 var settings = _configManager.Load();
                 if (!settings.AutoCheckUpdates) return;
-                
+
                 // Check if we are in a "Remind Later" period
                 if (settings.NextUpdateCheck > DateTime.Now) return;
 
                 _logger.LogInformation("Performing silent update check...");
 
-                // Use /releases to get the absolute latest, including pre-releases, to avoid "latest" caching/filtering issues
-                var request = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/Mohammedkhaled96/NexusShell/releases");
-                HttpResponseMessage response = await HttpClient.SendAsync(request);
+                UpdateRelease? release = await FetchLatestReleaseAsync();
+                if (release == null) return;
 
-                if (!response.IsSuccessStatusCode)
+                _logger.LogInformation("Latest version found on GitHub: {Tag}", release.TagName);
+
+                if (release.Version <= AppInfo.Version) return;
+
+                Application.Current.Dispatcher.Invoke(() =>
                 {
-                    _logger.LogWarning($"Silent update check failed. Status: {response.StatusCode}");
-                    return;
-                }
+                    var updateWindow = new UpdateAvailableWindow(FormatUpdateInfo(release), release.DownloadUrl);
+                    updateWindow.ShowDialog();
 
-                string content = await response.Content.ReadAsStringAsync();
-                using var doc = JsonDocument.Parse(content);
-                var root = doc.RootElement;
-
-                if (root.ValueKind != JsonValueKind.Array || root.GetArrayLength() == 0) return;
-
-                var latestRelease = root[0];
-                string remoteVersionString = latestRelease.GetProperty("tag_name").GetString() ?? string.Empty;
-
-                _logger.LogInformation($"Latest version found on GitHub: {remoteVersionString}");
-
-                remoteVersionString = remoteVersionString.Replace("v", "").Replace("V", "");
-
-                // Handle semantic versioning suffixes (e.g., 1.0.0-beta)
-                if (remoteVersionString.Contains("-"))
-                {
-                    remoteVersionString = remoteVersionString.Split('-')[0];
-                }
-
-                if (!Version.TryParse(remoteVersionString, out var remoteVersion))
-                {
-                    _logger.LogWarning("Could not parse remote version '{Version}'. Skipping update check.", remoteVersionString);
-                    return;
-                }
-                Version localVersion = Assembly.GetExecutingAssembly().GetName().Version ?? new Version("0.0.0.0");
-
-                if (remoteVersion > localVersion)
-                {
-                    string downloadUrl = TryGetFirstAssetUrl(latestRelease);
-                    string changelog   = latestRelease.TryGetProperty("body", out var bodyEl) ? bodyEl.GetString() ?? string.Empty : string.Empty;
-                    string tagName     = latestRelease.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() ?? string.Empty : string.Empty;
-
-                    string updateInfoText = $"A new version of NexusShell is available!\n\n" +
-                                            $"VERSION: {tagName}\n\n" +
-                                            $"CHANGELOG:\n{changelog}";
-
-                    Application.Current.Dispatcher.Invoke(() =>
+                    var currentSettings = _configManager.Load(); // Reload in case it changed
+                    switch (updateWindow.Result)
                     {
-                        var updateWindow = new UpdateAvailableWindow(updateInfoText, downloadUrl);
-                        updateWindow.ShowDialog();
-                        
-                        // Handle result
-                        var result = updateWindow.Result;
-                        var currentSettings = _configManager.Load(); // Reload in case it changed
-
-                        switch (result)
-                        {
-                            case UpdateResult.RemindLater:
-                                // Remind in 3 days
-                                currentSettings.NextUpdateCheck = DateTime.Now.AddDays(3);
-                                _configManager.Save(currentSettings);
-                                break;
-                            case UpdateResult.DoNotShowAgain:
-                                // Disable auto updates
-                                currentSettings.AutoCheckUpdates = false;
-                                _configManager.Save(currentSettings);
-                                break;
-                            case UpdateResult.Update:
-                                // Update initiated, no specific setting to save
-                                break;
-                        }
-                    });
-                }
+                        case UpdateResult.RemindLater:
+                            // Remind in 3 days
+                            currentSettings.NextUpdateCheck = DateTime.Now.AddDays(3);
+                            _configManager.Save(currentSettings);
+                            break;
+                        case UpdateResult.DoNotShowAgain:
+                            // Disable auto updates
+                            currentSettings.AutoCheckUpdates = false;
+                            _configManager.Save(currentSettings);
+                            break;
+                        case UpdateResult.Update:
+                            // Update initiated, no specific setting to save
+                            break;
+                    }
+                });
+            }
+            catch (Exception ex) when (ex is HttpRequestException or FormatException)
+            {
+                _logger.LogWarning("Silent update check skipped: {Reason}", ex.Message);
             }
             catch (Exception ex)
             {
@@ -632,7 +676,7 @@ namespace NexusShell.App.ViewModels
             }
 
             // ── Build system context ────────────────────────────────────────────
-            var profile      = SelectedProfile;
+            var profile      = ActiveProfile;
             var profileName  = profile?.Name    ?? "Unknown";
             var shellExe     = profile?.Command ?? "Unknown";
             var shellArgs    = profile?.Arguments ?? "";
@@ -672,82 +716,36 @@ Active Profile : {profileName}
 Shell Executable: {shellExe} {shellArgs}
 Shell Type     : {shellType}";
 
-            // ── Input dialog ────────────────────────────────────────────────────
-            var inputDialog = new Window
+            // ── Input dialog (Views/AICommandPromptWindow.xaml) ─────────────────
+            string? userRequest = AICommandPromptWindow.Show(
+                Application.Current.MainWindow,
+                $"Shell: {shellType}  |  Profile: {profileName}  |  OS: {windowsVersion}");
+            if (userRequest == null) return;   // cancelled or blank: no AI call
+
+            string? command = null;
+            string? failure = null;
+            AIAudioPlayer.Play();
+            try
             {
-                Title = "Ask AI — Generate Command",
-                Width = 460,
-                Height = 220,
-                WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                ResizeMode = ResizeMode.NoResize,
-                Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#252526")),
-                Owner = Application.Current.MainWindow
-            };
-
-            var stack = new System.Windows.Controls.StackPanel { Margin = new Thickness(14) };
-
-            var lbl = new System.Windows.Controls.TextBlock
-            {
-                Text = $"Shell: {shellType}  |  Profile: {profileName}  |  OS: {windowsVersion}",
-                Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#888888")),
-                FontSize = 11,
-                Margin = new Thickness(0, 0, 0, 8)
-            };
-
-            var prompt = new System.Windows.Controls.TextBlock
-            {
-                Text = "Describe what you want to do:",
-                Foreground = Brushes.White,
-                Margin = new Thickness(0, 0, 0, 6)
-            };
-
-            var txt = new System.Windows.Controls.TextBox
-            {
-                Height = 32,
-                Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#1E1E1E")),
-                Foreground = Brushes.White,
-                CaretBrush = Brushes.White,
-                BorderBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#555555")),
-                Padding = new Thickness(6, 4, 6, 4)
-            };
-            System.Windows.Automation.AutomationProperties.SetName(txt, "Describe what you want to do");
-
-            var btn = new System.Windows.Controls.Button
-            {
-                Content = "Generate Command",
-                Margin = new Thickness(0, 10, 0, 0),
-                Height = 32,
-                IsDefault = true,
-                Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#007ACC")),
-                Foreground = Brushes.White,
-                BorderThickness = new Thickness(0)
-            };
-
-            string userRequest = "";
-            btn.Click += (s, e) => { userRequest = txt.Text; inputDialog.DialogResult = true; inputDialog.Close(); };
-
-            stack.Children.Add(lbl);
-            stack.Children.Add(prompt);
-            stack.Children.Add(txt);
-            stack.Children.Add(btn);
-            inputDialog.Content = stack;
-
-            // Focus the text box when dialog opens
-            inputDialog.Loaded += (s, e) => txt.Focus();
-
-            if (inputDialog.ShowDialog() == true && !string.IsNullOrWhiteSpace(userRequest))
-            {
-                AIAudioPlayer.Play();
-                try
-                {
-                    var cmd = await _aiService.GetCommandFromNaturalLanguageAsync(userRequest, systemContext);
-                    CurrentCommand = cmd;
-                }
-                finally
-                {
-                    AIAudioPlayer.Stop();
-                }
+                command = await _aiService.GetCommandFromNaturalLanguageAsync(userRequest, systemContext);
             }
+            catch (AIServiceException ex)
+            {
+                failure = ex.Message;
+            }
+            finally
+            {
+                AIAudioPlayer.Stop();
+            }
+
+            if (failure != null)
+            {
+                // Tell the user why; never put the error text in the command box.
+                MessageBox.Show(failure, "Ask AI", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            CurrentCommand = command!;
         }
 
         private void ExecuteOpenSupport(object? obj) => _windowService.ShowSupportWindow();
@@ -762,17 +760,57 @@ Shell Type     : {shellType}";
             catch { }
         }
 
+        // Keys the main window always handles (they are also declared in MainWindow.xaml
+        // and shown in the menus and Help). ApplyShortcuts clears the window's bindings,
+        // so these are bound again afterwards; a custom shortcut on the same keys wins.
+        private static readonly (Key Key, ModifierKeys Modifiers, string CommandName)[] BuiltInShortcuts =
+        {
+            (Key.T,  ModifierKeys.Control, nameof(AddTabCommand)),
+            (Key.O,  ModifierKeys.Control, nameof(OpenScriptCommand)),
+            (Key.L,  ModifierKeys.Control, nameof(ClearTerminalCommand)),
+            (Key.F,  ModifierKeys.Control, nameof(OpenSearchCommand)),
+            (Key.F5, ModifierKeys.None,    nameof(RefreshTerminalCommand)),
+            (Key.F1, ModifierKeys.None,    nameof(ViewHelpCommand)),
+            (Key.F2, ModifierKeys.None,    nameof(OpenSettingsCommand)),
+        };
+
+        // The window ApplyShortcuts last bound to, so saved changes can be re-applied to it.
+        private Window? _shortcutWindow;
+
         public void ApplyShortcuts(Window window)
         {
+            _shortcutWindow = window;
             window.InputBindings.Clear();
             int applied = 0;
+            var boundKeys = new HashSet<(Key, ModifierKeys)>();
             foreach (var shortcut in _settings.Shortcuts)
             {
                 var command = this.GetType().GetProperty(shortcut.CommandName)?.GetValue(this) as ICommand;
-                if (command != null)
+                if (command == null)
                 {
-                    try { window.InputBindings.Add(new KeyBinding(command, shortcut.Key, shortcut.Modifiers)); applied++; } catch { }
+                    _logger.LogWarning("Shortcut {Keys} names unknown command {Command}; not bound.",
+                        shortcut.DisplayString, shortcut.CommandName);
+                    continue;
                 }
+                try
+                {
+                    window.InputBindings.Add(new KeyBinding(command, shortcut.Key, shortcut.Modifiers));
+                    boundKeys.Add((shortcut.Key, shortcut.Modifiers));
+                    applied++;
+                }
+                catch (Exception ex)
+                {
+                    // e.g. a letter key with no modifier, which WPF does not accept as a gesture.
+                    _logger.LogWarning(ex, "Shortcut {Keys} for {Command} could not be bound.",
+                        shortcut.DisplayString, shortcut.CommandName);
+                }
+            }
+
+            foreach (var builtIn in BuiltInShortcuts)
+            {
+                if (boundKeys.Contains((builtIn.Key, builtIn.Modifiers))) continue;
+                if (GetType().GetProperty(builtIn.CommandName)?.GetValue(this) is ICommand command)
+                    window.InputBindings.Add(new KeyBinding(command, builtIn.Key, builtIn.Modifiers));
             }
             _logger.LogInformation("ApplyShortcuts: bound {Applied}/{Total}: {List}", applied, _settings.Shortcuts.Count,
                 string.Join(", ", _settings.Shortcuts.Select(s => $"{s.CommandName}=[{s.DisplayString}]")));
@@ -843,8 +881,11 @@ Shell Type     : {shellType}";
                 "ExportCommandHistoryCommand",
                 "AddTabCommand",
 
-                // ── Search ─────────────────────────────────────────
+                // ── Search & output navigation ─────────────────────
                 "OpenSearchCommand",
+                "CopyOutputCommand",
+                "PreviousOutputCommand",
+                "NextOutputCommand",
 
                 // ── AI features ────────────────────────────────────
                 "AskAICommand",
@@ -881,20 +922,6 @@ Shell Type     : {shellType}";
             };
         }
 
-        public void ResizeView(double width, double height)
-        {
-            // Propagate resize to selected tab (or all tabs?)
-            // Usually only the visible tab needs resize, but background tabs might wrap weirdly if not resized.
-            // For now, resize SelectedTab.
-            if (SelectedTab != null)
-            {
-                // Logic needs to move to TabViewModel or be called here accessing SelectedTab._terminal
-                // But _terminal is private in TabViewModel.
-                // We should expose a Resize method on TabViewModel.
-                // For this iteration, we skip dynamic resizing logic or implement it later.
-            }
-        }
-
         private void ExecuteOpenScript(object? obj)
         {
             var filter = "Script Files|*.ps1;*.bat;*.cmd|All files|*.*";
@@ -906,7 +933,15 @@ Shell Type     : {shellType}";
                 {
                     _logger.LogInformation("Opening and executing script: {FilePath}", filePath);
                     var scriptContent = File.ReadAllText(filePath);
-                    SelectedTab.WriteInput(scriptContent);
+                    if (string.IsNullOrWhiteSpace(scriptContent))
+                    {
+                        MessageBox.Show("The script file is empty.", "Open Script", MessageBoxButton.OK, MessageBoxImage.Information);
+                    }
+                    else if (!SelectedTab.RunScript(scriptContent, "Script: " + Path.GetFileName(filePath)))
+                    {
+                        MessageBox.Show("A command is still running. Wait for it to finish or stop it, then open the script again.",
+                            "Open Script", MessageBoxButton.OK, MessageBoxImage.Information);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -934,17 +969,7 @@ Shell Type     : {shellType}";
             {
                 try
                 {
-                    // Accessing shared history for now, as it's a singleton in DI (based on App.xaml.cs)
-                    // If history becomes per-tab, we'd access SelectedTab.History (if exposed)
-                    // But currently we inject ICommandHistory into MainViewModel constructor only?
-                    // Ah, MainViewModel constructor doesn't take ICommandHistory anymore in my latest write_file? 
-                    // Wait, I removed it from constructor params in my last write_file of MainViewModel?
-                    // Let's check the constructor signature in the previous read_file.
-                    // Yes, I see "IConfigManager configManager, IWindowService windowService, IOutputHistoryService outputHistory, IDialogService dialogService, ILogger<MainViewModel> logger, IServiceProvider serviceProvider"
-                    // ICommandHistory is MISSING from constructor.
-                    // But I need it to export history.
-                    // I should resolve it from _serviceProvider.
-                    
+                    // Command history is a DI singleton shared by every tab.
                     var historyService = _serviceProvider.GetRequiredService<ICommandHistory>();
                     var history = historyService.GetAll();
                     
@@ -970,8 +995,13 @@ Shell Type     : {shellType}";
 
         private void ExecuteOpenSettings(object? obj)
         {
-            _windowService.ShowSettingsWindow(obj as string);
-            LoadAndApplySettings();
+            // The Settings window is modeless: apply what it saved once it closes, not
+            // straight after it opens (when nothing has been saved yet).
+            _windowService.ShowSettingsWindow(obj as string, () =>
+            {
+                LoadAndApplySettings(keepCurrentProfile: true);
+                if (_shortcutWindow != null) ApplyShortcuts(_shortcutWindow);
+            });
         }
 
         private void ExecuteExit(object? obj)
@@ -989,7 +1019,8 @@ Shell Type     : {shellType}";
                 _settings = _configManager.Load();
                 Application.Current.Dispatcher.Invoke(() =>
                 {
-                    if (Application.Current.MainWindow != null) ApplyShortcuts(Application.Current.MainWindow);
+                    var window = _shortcutWindow ?? Application.Current.MainWindow;
+                    if (window != null) ApplyShortcuts(window);
                 });
             });
         }
@@ -997,60 +1028,24 @@ Shell Type     : {shellType}";
         private async Task ExecuteCheckForUpdates(object? obj)
         {
             _logger.LogInformation("Checking for updates...");
-            MessageBox.Show("Checking for updates...", "Update Check", MessageBoxButton.OK, MessageBoxImage.Information);
+            // Spoken, not a message box: a modal "Checking..." box held the check back
+            // until the user dismissed it, and the result box follows within seconds.
+            _screenReaderAnnouncer.Announce("Checking for updates...");
 
             try
             {
-                // Use /releases to get the absolute latest, including pre-releases
-                var request = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/Mohammedkhaled96/NexusShell/releases");
-                HttpResponseMessage response = await HttpClient.SendAsync(request);
-
-                if (!response.IsSuccessStatusCode)
+                UpdateRelease? release = await FetchLatestReleaseAsync();
+                if (release == null)
                 {
-                    MessageBox.Show($"Failed to check for updates. Status: {response.StatusCode}", "Update Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                    MessageBox.Show("No releases found on the repository.", "Update Check", MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
 
-                string content = await response.Content.ReadAsStringAsync();
-                using var doc = JsonDocument.Parse(content);
-                var root = doc.RootElement;
-
-                if (root.ValueKind != JsonValueKind.Array || root.GetArrayLength() == 0)
+                if (release.Version > AppInfo.Version)
                 {
-                     MessageBox.Show("No releases found on the repository.", "Update Check", MessageBoxButton.OK, MessageBoxImage.Information);
-                     return;
-                }
-
-                var latestRelease = root[0];
-                string remoteVersionString = latestRelease.GetProperty("tag_name").GetString() ?? string.Empty;
-                remoteVersionString = remoteVersionString.Replace("v", "").Replace("V", "");
-
-                // Handle semantic versioning suffixes (e.g., 1.0.0-beta)
-                if (remoteVersionString.Contains("-"))
-                {
-                    remoteVersionString = remoteVersionString.Split('-')[0];
-                }
-
-                if (!Version.TryParse(remoteVersionString, out var remoteVersion))
-                {
-                    MessageBox.Show("Could not determine the latest version (invalid version format).", "Update Check", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return;
-                }
-                Version localVersion = Assembly.GetExecutingAssembly().GetName().Version ?? new Version("0.0.0.0");
-
-                if (remoteVersion > localVersion)
-                {
-                    string downloadUrl = TryGetFirstAssetUrl(latestRelease);
-                    string changelog   = latestRelease.TryGetProperty("body", out var bodyEl) ? bodyEl.GetString() ?? string.Empty : string.Empty;
-                    string tagName     = latestRelease.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() ?? string.Empty : string.Empty;
-
-                    string updateInfoText = $"A new version of NexusShell is available!\n\n" +
-                                            $"VERSION:\n{tagName}\n\n" +
-                                            $"CHANGELOG:\n{changelog}";
-
                     Application.Current.Dispatcher.Invoke(() =>
                     {
-                        var updateWindow = new UpdateAvailableWindow(updateInfoText, downloadUrl);
+                        var updateWindow = new UpdateAvailableWindow(FormatUpdateInfo(release), release.DownloadUrl);
                         updateWindow.ShowDialog();
                     });
                 }
@@ -1058,6 +1053,16 @@ Shell Type     : {shellType}";
                 {
                     MessageBox.Show("You are currently running the latest version of NexusShell.", "No Update Available", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode != null)
+            {
+                _logger.LogWarning("Update check failed: {Reason}", ex.Message);
+                MessageBox.Show($"Failed to check for updates. Status: {ex.StatusCode}", "Update Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            catch (FormatException ex)
+            {
+                _logger.LogWarning("Update check failed: {Reason}", ex.Message);
+                MessageBox.Show("Could not determine the latest version (invalid version format).", "Update Check", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             catch (Exception ex)
             {
@@ -1082,14 +1087,20 @@ Shell Type     : {shellType}";
             return string.Empty;
         }
 
-        private void LoadAndApplySettings()
+        private void LoadAndApplySettings() => LoadAndApplySettings(keepCurrentProfile: false);
+
+        // keepCurrentProfile: after Settings is saved, keep the profile that was selected
+        // (re-pointed at the reloaded instance) rather than switching to the default one.
+        private void LoadAndApplySettings(bool keepCurrentProfile)
         {
             try
             {
                 _settings = _configManager.Load();
-                
+
                 // Initialize selection
-                SelectedProfile = _settings.Profiles.FirstOrDefault(p => p.Name == _settings.DefaultProfileName) 
+                string? currentName = keepCurrentProfile ? _selectedProfile?.Name : null;
+                SelectedProfile = (currentName == null ? null : _settings.Profiles.FirstOrDefault(p => p.Name == currentName))
+                                  ?? _settings.Profiles.FirstOrDefault(p => p.Name == _settings.DefaultProfileName)
                                   ?? _settings.Profiles.FirstOrDefault()!;
                 OnPropertyChanged(nameof(Profiles));
 
@@ -1133,8 +1144,11 @@ Shell Type     : {shellType}";
                      }
 
                      _logger.LogInformation("Executing startup script: {FilePath}", filePath);
-                     // Delay to ensure terminal init
-                     Task.Delay(500).ContinueWith(_ => SelectedTab.WriteInput(scriptContent));
+                     // Delay to ensure terminal init; then run it as a command block on the UI thread.
+                     var tab = SelectedTab;
+                     var label = "Script: " + Path.GetFileName(filePath);
+                     Task.Delay(500).ContinueWith(_ => Application.Current?.Dispatcher.BeginInvoke(
+                         () => tab.RunScript(scriptContent, label)));
                  }
                  catch (Exception ex)
                  {

@@ -7,7 +7,7 @@ using NexusShell.App.Models;
 
 namespace NexusShell.App.ViewModels
 {
-    public class SSHManagerViewModel : ViewModelBase
+    public class SSHManagerViewModel : ViewModelBase, IHasUnsavedChanges
     {
         private readonly IConfigManager _configManager;
         private readonly ICommandProvider _commandProvider;
@@ -33,6 +33,7 @@ namespace NexusShell.App.ViewModels
             _commandProvider = commandProvider;
             _settings = _configManager.Load();
             Connections = new ObservableCollection<SSHConnection>(_settings.SSHConnections);
+            _savedJson = CurrentJson();
 
             AddConnectionCommand = new RelayCommand(_ => 
             {
@@ -81,11 +82,24 @@ namespace NexusShell.App.ViewModels
                 // Close manager window? Logic usually in WindowService
             }, _ => SelectedConnection != null);
 
-            SaveCommand = new RelayCommand(_ =>
-            {
-                _settings.SSHConnections = Connections.ToList();
-                _configManager.Save(_settings);
-            });
+            SaveCommand = new RelayCommand(_ => SaveChanges());
+        }
+
+        // The list as last loaded or saved, to tell whether there is anything to save.
+        private string _savedJson = string.Empty;
+        private string CurrentJson() => System.Text.Json.JsonSerializer.Serialize(Connections.ToList());
+
+        public bool HasUnsavedChanges => CurrentJson() != _savedJson;
+
+        public void SaveChanges()
+        {
+            // Re-read the file, so settings changed elsewhere while this window was
+            // open (Settings, other managers) are not overwritten with older values.
+            _settings = _configManager.Load();
+            _settings.SSHConnections = Connections.ToList();
+            _configManager.Save(_settings);
+            _savedJson = CurrentJson();
+            NexusShell.App.Services.ScreenReaderAnnouncer.Speak("SSH connections saved.");
         }
 
         // The user/host strings are interpolated into a shell command line that is

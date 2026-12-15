@@ -1,7 +1,9 @@
+using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NexusShell.App.Interfaces;
 using NexusShell.App.Models;
+using NexusShell.Core;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -20,25 +22,27 @@ namespace NexusShell.App.Services
 {
     public class ApiTesterService : IApiTesterService
     {
+        // Same settings JsonConvert.SerializeObject / DeserializeObject used before, so
+        // the on-disk JSON shape is unchanged apart from the encrypted secret values.
+        private static readonly JsonSerializer Serializer = JsonSerializer.CreateDefault();
+
         private readonly HttpClient _httpClient;
         private readonly string     _storagePath;
+        private readonly ILogger<ApiTesterService> _logger;
 
-        // SECURITY: Allow opt-in only for self-signed cert testing. Default is full
-        // chain validation. The previous DangerousAcceptAnyServerCertificateValidator
-        // silently accepted MITM / expired / wrong-host certificates — never ship that.
-        public static bool AllowInsecureCertificates { get; set; } = false;
-
-        public ApiTesterService()
+        public ApiTesterService(ILogger<ApiTesterService> logger)
         {
+            _logger = logger;
+
+            // SECURITY: no ServerCertificateCustomValidationCallback. The default
+            // handler validates the full certificate chain and host name, which is the
+            // only mode this client runs in — there is deliberately no switch that
+            // could turn validation off.
             var handler = new HttpClientHandler
             {
                 AllowAutoRedirect = true,
                 UseCookies        = true,
-                CookieContainer   = new CookieContainer(),
-                // Proper TLS validation: accept only when the chain validates AND the
-                // user explicitly opted in to bypass via AllowInsecureCertificates.
-                ServerCertificateCustomValidationCallback = (msg, cert, chain, errors) =>
-                    errors == System.Net.Security.SslPolicyErrors.None || AllowInsecureCertificates
+                CookieContainer   = new CookieContainer()
             };
 
             _httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
@@ -309,16 +313,52 @@ namespace NexusShell.App.Services
         public List<ApiHistoryEntry> LoadHistory()
             => Read<List<ApiHistoryEntry>>("history.json") ?? new();
 
+        // Secrets at rest: Bearer tokens, Basic passwords, API key values and
+        // environment variables marked secret (including copies inside history
+        // snapshots) are written DPAPI-encrypted ("enc:v1:..."), like the Groq key in
+        // settings.json. Only the JSON copy is encrypted — the caller's objects keep
+        // their plaintext so the UI shows real values and requests still authenticate.
         private void Write(string file, object data)
-            => File.WriteAllText(Path.Combine(_storagePath, file),
-                JsonConvert.SerializeObject(data, Formatting.Indented));
+        {
+            JToken document = JToken.FromObject(data, Serializer);
+            SecretJsonProtector.EncryptSecrets(document, DpapiSecretCodec.Instance);
+            File.WriteAllText(Path.Combine(_storagePath, file), document.ToString(Formatting.Indented));
+        }
 
         private T? Read<T>(string file) where T : class
         {
             var path = Path.Combine(_storagePath, file);
-            return File.Exists(path)
-                ? JsonConvert.DeserializeObject<T>(File.ReadAllText(path))
-                : null;
+            if (!File.Exists(path)) return null;
+
+            var codec = DpapiSecretCodec.Instance;
+            JToken document = JToken.Parse(File.ReadAllText(path));
+
+            // Measured BEFORE decrypting: plaintext secrets mean a file written by a
+            // version that did not encrypt (or edited by hand) and needs migrating.
+            int plaintext = SecretJsonProtector.CountPlaintextSecrets(document, codec);
+
+            SecretDecryptResult decrypt = SecretJsonProtector.DecryptSecrets(document, codec);
+            if (decrypt.Failed > 0)
+            {
+                // e.g. the file was copied from another Windows account or machine:
+                // DPAPI cannot read it here. The values are kept exactly as stored.
+                _logger.LogWarning(
+                    "API Tester: {Count} encrypted value(s) in {File} could not be decrypted for this Windows user and were left as stored.",
+                    decrypt.Failed, file);
+            }
+
+            // Deserialize from the DECRYPTED token, before any re-encryption below.
+            T? value = document.ToObject<T>(Serializer);
+
+            if (plaintext > 0)
+            {
+                _logger.LogInformation(
+                    "API Tester: encrypting {Count} plaintext secret(s) found in {File}.", plaintext, file);
+                SecretJsonProtector.EncryptSecrets(document, codec);
+                File.WriteAllText(path, document.ToString(Formatting.Indented));
+            }
+
+            return value;
         }
 
         // ─── Import: Postman v2.0 / v2.1 ─────────────────────────────────────────

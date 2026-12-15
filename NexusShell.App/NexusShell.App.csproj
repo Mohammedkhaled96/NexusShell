@@ -10,9 +10,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>4.1.1</Version>
-    <FileVersion>4.1.1.0</FileVersion>
-    <AssemblyVersion>4.1.1.0</AssemblyVersion>
+    <!-- Version / FileVersion / AssemblyVersion come from Directory.Build.props. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
@@ -56,6 +54,21 @@
 
     <!-- PowerShell SDK for Native Dynamic Auto-Completion -->
     <PackageReference Include="System.Management.Automation" Version="7.4.6" />
+  </ItemGroup>
+
+  <!-- Platform-neutral code shared with the test suite. Compiled in from source
+       instead of a ProjectReference: a project reference adds a "type": "Project"
+       entry to packages.lock.json, which CI restores with locked mode on Windows.
+       Linking keeps that lock file unchanged while the shipped binary and the
+       tests (which reference NexusShell.Core) still compile identical source. -->
+  <ItemGroup>
+    <Compile Include="..\NexusShell.Core\AppInfo.cs" Link="Core\AppInfo.cs" />
+    <Compile Include="..\NexusShell.Core\Flow.cs" Link="Core\Flow.cs" />
+    <Compile Include="..\NexusShell.Core\FlowCatalog.cs" Link="Core\FlowCatalog.cs" />
+    <Compile Include="..\NexusShell.Core\FlowCommands.cs" Link="Core\FlowCommands.cs" />
+    <Compile Include="..\NexusShell.Core\GroqModels.cs" Link="Core\GroqModels.cs" />
+    <Compile Include="..\NexusShell.Core\PromptScan.cs" Link="Core\PromptScan.cs" />
+    <Compile Include="..\NexusShell.Core\SecretJsonProtector.cs" Link="Core\SecretJsonProtector.cs" />
   </ItemGroup>
 
   <ItemGroup>

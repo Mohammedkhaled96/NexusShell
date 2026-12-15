@@ -61,3 +61,10 @@ _ReSharper*/
 # Visual Studio coverage formats not matched by coverage*.xml
 *.coverage
 *.coveragexml
+
+# SonarScanner and coverage tools installed by the Sonar workflow (or a local run)
+.sonar/
+.sonarqube/
+
+# Claude Code per-user settings (the shared agents in .claude/agents/ are committed)
+.claude/settings.local.json

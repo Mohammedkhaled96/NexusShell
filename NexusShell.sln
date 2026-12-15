@@ -5,6 +5,10 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NexusShell.App", "NexusShell.App\NexusShell.App.csproj", "{0FEB21D1-7832-41F8-9166-F818203FA5CA}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NexusShell.Core", "NexusShell.Core\NexusShell.Core.csproj", "{BD00C373-6EEE-416A-A5C5-48BF24E6D3A3}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NexusShell.Tests", "NexusShell.Tests\NexusShell.Tests.csproj", "{F80F7E0B-2A66-4141-BF77-80F16BD6716E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -18,5 +22,13 @@ Global
 		{0FEB21D1-7832-41F8-9166-F818203FA5CA}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{0FEB21D1-7832-41F8-9166-F818203FA5CA}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{0FEB21D1-7832-41F8-9166-F818203FA5CA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{BD00C373-6EEE-416A-A5C5-48BF24E6D3A3}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BD00C373-6EEE-416A-A5C5-48BF24E6D3A3}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BD00C373-6EEE-416A-A5C5-48BF24E6D3A3}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BD00C373-6EEE-416A-A5C5-48BF24E6D3A3}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F80F7E0B-2A66-4141-BF77-80F16BD6716E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F80F7E0B-2A66-4141-BF77-80F16BD6716E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F80F7E0B-2A66-4141-BF77-80F16BD6716E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F80F7E0B-2A66-4141-BF77-80F16BD6716E}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

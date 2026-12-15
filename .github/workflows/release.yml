@@ -33,7 +33,15 @@ jobs:
         shell: pwsh
         run: |
           $rawTag = "${{ github.ref_name }}"
-          $version = if ($rawTag -match '^v?([0-9]+\.[0-9]+\.[0-9]+)') { $matches[1] } else { "4.1.1" }
+          if ($rawTag -match '^v?([0-9]+\.[0-9]+\.[0-9]+)') {
+            $version = $matches[1]
+          } else {
+            # Not a version tag (manual run): use the version the build itself carries.
+            if ((Get-Content Directory.Build.props -Raw) -notmatch '<NexusShellVersion>\s*([^<\s]+)\s*</NexusShellVersion>') {
+              throw 'No <NexusShellVersion> found in Directory.Build.props.'
+            }
+            $version = $matches[1]
+          }
           Write-Host "Building Inno Setup installers for version $version..."
           New-Item -ItemType Directory -Force -Path output | Out-Null
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$version" packaging/installer/NexusShell_setup.iss
@@ -43,7 +51,12 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          if (-not $tag) { $tag = "v4.1.1" }
+          if (-not $tag) {
+            if ((Get-Content Directory.Build.props -Raw) -notmatch '<NexusShellVersion>\s*([^<\s]+)\s*</NexusShellVersion>') {
+              throw 'No <NexusShellVersion> found in Directory.Build.props.'
+            }
+            $tag = "v$($matches[1])"
+          }
           $zipName = "NexusShell-$tag-win-x64.zip" -replace '/', '-'
           Compress-Archive -Path publish/* -DestinationPath $zipName
 

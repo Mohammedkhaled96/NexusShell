@@ -88,8 +88,10 @@
         </DockPanel>
 
         <!-- Right Panel: Edit Form -->
-        <StackPanel Grid.Column="1"
-                    IsEnabled="{Binding SelectedConnection, Converter={StaticResource NullToBoolConverter}}">
+        <!-- Fields need a selection; Save is always available, so deletions can be saved.
+             Connect Now is disabled by its command when nothing is selected. -->
+        <StackPanel Grid.Column="1">
+          <StackPanel IsEnabled="{Binding SelectedConnection, Converter={StaticResource NullToBoolConverter}}">
 
             <TextBlock x:Name="NameLabel" Text="Connection Name:" Foreground="#CCCCCC" Margin="0,0,0,4"/>
             <TextBox Text="{Binding SelectedConnection.Name, UpdateSourceTrigger=PropertyChanged}"
@@ -122,6 +124,7 @@
                      BorderBrush="#555555" BorderThickness="1" TabIndex="7"
                      AutomationProperties.LabeledBy="{Binding ElementName=UserLabel}"
                      AutomationProperties.HelpText="SSH username for this server, for example: admin or ubuntu"/>
+          </StackPanel>
 
             <Grid>
                 <Grid.ColumnDefinitions>

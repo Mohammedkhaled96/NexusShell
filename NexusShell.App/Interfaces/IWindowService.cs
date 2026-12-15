@@ -5,7 +5,8 @@ namespace NexusShell.App.Interfaces
 {
     public interface IWindowService
     {
-        void ShowSettingsWindow(string? category = null);
+        /// <summary>Shows the Settings window; <paramref name="onClosed"/> runs when it closes (after Save or Cancel).</summary>
+        void ShowSettingsWindow(string? category = null, Action? onClosed = null);
         void CloseSettingsWindow();
         void ShowAboutWindow();
         void ShowHelpWindow();

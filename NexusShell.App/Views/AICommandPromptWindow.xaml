@@ -1,0 +1,47 @@
+<Window x:Class="NexusShell.App.Views.AICommandPromptWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Ask AI — Generate Command"
+        Width="460" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        Background="#252526"
+        ShowInTaskbar="False">
+    <StackPanel Margin="14">
+        <!-- Shell / profile / OS the command will be generated for. -->
+        <TextBlock x:Name="ContextText"
+                   Foreground="#888888"
+                   FontSize="11"
+                   Margin="0,0,0,8"
+                   TextWrapping="Wrap" />
+
+        <TextBlock Text="Describe what you want to do:"
+                   Foreground="White"
+                   Margin="0,0,0,6" />
+
+        <TextBox x:Name="RequestBox"
+                 Height="32"
+                 Background="#1E1E1E"
+                 Foreground="White"
+                 CaretBrush="White"
+                 BorderBrush="#555555"
+                 Padding="6,4,6,4"
+                 AutomationProperties.Name="Describe what you want to do" />
+
+        <!-- Shown when Generate is pressed with nothing typed (also spoken). -->
+        <TextBlock x:Name="ValidationText"
+                   Text="Type what you want the command to do first."
+                   Foreground="#F48771"
+                   Margin="0,6,0,0"
+                   Visibility="Collapsed" />
+
+        <Button Content="Generate Command"
+                Height="32"
+                Margin="0,10,0,0"
+                IsDefault="True"
+                Background="#007ACC"
+                Foreground="White"
+                BorderThickness="0"
+                Click="GenerateButton_Click" />
+    </StackPanel>
+</Window>
