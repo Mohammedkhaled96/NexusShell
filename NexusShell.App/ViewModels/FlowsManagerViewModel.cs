@@ -444,7 +444,12 @@ namespace NexusShell.App.ViewModels
                 {
                     // A newer check replaced this one (it sets the state) or the window closed.
                 }
-                catch (Exception) { tool.State = ToolInstallState.Unknown; }
+                catch (Exception)
+                {
+                    // One tool's probe failing (its process could not start, …) must not stop
+                    // the other checks: show that tool's status as unknown instead.
+                    tool.State = ToolInstallState.Unknown;
+                }
                 finally { gate.Release(); }
             }));
 

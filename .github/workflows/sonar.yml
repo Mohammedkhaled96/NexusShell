@@ -66,16 +66,19 @@ jobs:
         if: steps.config.outputs.enabled == 'true'
         uses: actions/cache@v4
         with:
-          path: ~\sonar\cache
+          path: ~\.sonar\cache
           key: ${{ runner.os }}-sonar
           restore-keys: ${{ runner.os }}-sonar
 
       - name: Install scanner and coverage tools
         if: steps.config.outputs.enabled == 'true'
         shell: pwsh
+        # Latest versions on purpose: the scanner must keep up with SonarQube Cloud.
         run: |
           dotnet tool update dotnet-sonarscanner --tool-path .\.sonar\scanner
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet tool update dotnet-coverage --tool-path .\.sonar\coverage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Restore (locked)
         if: steps.config.outputs.enabled == 'true'
@@ -98,7 +101,7 @@ jobs:
           /d:sonar.host.url="https://sonarcloud.io"
           /d:sonar.cs.vscoveragexml.reportsPaths="coverage.xml"
           /d:sonar.exclusions="**/WebTerminal/xterm.js,**/bin/**,**/obj/**"
-          /d:sonar.coverage.exclusions="NexusShell.App/**,NexusShell.Tests/**"
+          /d:sonar.coverage.exclusions="**/NexusShell.App/**,**/NexusShell.Tests/**"
           /d:sonar.qualitygate.wait=true
 
       - name: Build

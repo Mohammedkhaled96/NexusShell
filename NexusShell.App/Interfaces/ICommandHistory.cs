@@ -2,11 +2,15 @@ using System.Collections.Generic;
 
 namespace NexusShell.App.Interfaces
 {
+    /// <summary>
+    /// Sent commands, shared by every tab. Browsing (Up / Down) is per tab: see
+    /// <c>NexusShell.Core.CommandHistoryBrowser</c>.
+    /// </summary>
     public interface ICommandHistory
     {
         void Add(string command);
-        string? GetPrevious();
-        string GetNext();
-        IEnumerable<string> GetAll();
+
+        /// <summary>The commands, oldest first; a live view that only grows.</summary>
+        IReadOnlyList<string> GetAll();
     }
 }

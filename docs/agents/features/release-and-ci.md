@@ -2,12 +2,22 @@
 
 ## Version
 
-The version is written in exactly two places and they must match (CI checks):
+The build reads the version from two files, and they must match (CI checks):
 
 - `Directory.Build.props` → `<NexusShellVersion>` (every assembly; read at run time via `AppInfo`)
 - `packaging/installer/version.iss` → `#define MyAppVersion` (both installers)
 
-Change it **only** for a release, and change both together.
+It is also written, as a default or as text, in places CI does not check — update them
+in the same release:
+
+- `Dockerfile` and `docker/Dockerfile.build` → `ARG NEXUSSHELL_VERSION=…` (and the
+  example tag in the `Dockerfile` header comment)
+- `docker-compose.yml` → both `NEXUSSHELL_VERSION: ${NEXUSSHELL_VERSION:-…}` defaults
+- `README.md` → the title and the "What's New" heading
+- `packaging/release-notes.md` → its title (`# ⚡ NexusShell v…`); the local quality gate
+  checks it names the same version, because the Release workflow publishes this file
+
+Change the version **only** for a release.
 
 ## Reproducible builds
 
@@ -26,7 +36,7 @@ Windows in the same commit.
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci.yml` | push to `NexusShell_master`, PRs | Version check, locked restore, Release build, tests, build artifact |
+| `ci.yml` | push to `NexusShell_master`, PRs | Version check, repository checks (`eng/quality-check.ps1 -SkipBuild -SkipTests`), locked restore, Release build, tests, build artifact |
 | `codeql.yml` | push, PRs, weekly | CodeQL `security-extended` for C# and JavaScript (`xterm.js` excluded) |
 | `security.yml` | push, PRs | TruffleHog secret scan, vulnerable NuGet packages, dependency review |
 | `sonar.yml` | push, PRs, manual | SonarQube Cloud analysis with coverage — runs only once a token is configured ([sonarqube.md](../sonarqube.md)) |
@@ -53,6 +63,8 @@ Dependabot (`.github/dependabot.yml`) updates NuGet packages and Actions.
 
 ## Release steps (maintainer)
 
-1. Bump both version files; update README "What's new", About "What's new" and Help.
+1. Bump the version in every place listed under [Version](#version); update README
+   "What's new", About "What's new", Help, and `packaging/release-notes.md` (the
+   Release workflow publishes that file as the GitHub release notes).
 2. Build, test, run the quality gate, and smoke-test the app on Windows.
 3. Tag `v<version>` and push the tag; the Release workflow builds and publishes.

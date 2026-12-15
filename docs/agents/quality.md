@@ -74,8 +74,10 @@ The app runs **elevated** and executes shell commands, so these are Blocker/Crit
   local process output and have no nested quantifiers.)
 - **Deserialization:** `System.Text.Json` / Newtonsoft without type-name handling only
   (`TypeNameHandling.None`).
-- **Files and registry:** write only under `%AppData%\NexusShell`, the user's chosen
-  path, or the documented registry keys, and only on an explicit user action.
+- **Files and registry:** write only under `%AppData%\NexusShell`, a path the user
+  chose, or the documented registry keys (Explorer context menu, file handler, run at
+  startup), and only as the user's settings say. Never add a registry write that the
+  user can't turn off.
 
 ## Maintainability (code smells)
 

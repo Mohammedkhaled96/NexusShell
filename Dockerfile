@@ -12,7 +12,7 @@
 #  self-contained win-x64 build, with checksums, so a release can be fetched and
 #  verified by tag from any machine that can pull an image:
 #
-#      docker run --rm -v "%CD%\out:/out" mohammedkhaledmahmoud/nexusshell:4.1.1
+#      docker run --rm -v "%CD%\out:/out" mohammedkhaledmahmoud/nexusshell:4.1.2
 #
 #  That gives CI runners, air-gapped mirrors and scripted installs one immutable,
 #  digest-addressable source for a build - the same job a GitHub release asset
@@ -38,7 +38,7 @@ FROM alpine:3.22@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c4
 # <NexusShellVersion> in Directory.Build.props, the version compiled into the
 # assemblies, so the label and tag agree with the build the image carries. The
 # default below is only a fallback for a build without the argument.
-ARG NEXUSSHELL_VERSION=4.1.1
+ARG NEXUSSHELL_VERSION=4.1.2
 ARG BUILD_DATE
 ARG VCS_REF
 

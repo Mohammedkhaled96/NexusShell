@@ -63,6 +63,8 @@
        tests (which reference NexusShell.Core) still compile identical source. -->
   <ItemGroup>
     <Compile Include="..\NexusShell.Core\AppInfo.cs" Link="Core\AppInfo.cs" />
+    <Compile Include="..\NexusShell.Core\CommandHistoryBuffer.cs" Link="Core\CommandHistoryBuffer.cs" />
+    <Compile Include="..\NexusShell.Core\CommandLabel.cs" Link="Core\CommandLabel.cs" />
     <Compile Include="..\NexusShell.Core\Flow.cs" Link="Core\Flow.cs" />
     <Compile Include="..\NexusShell.Core\FlowCatalog.cs" Link="Core\FlowCatalog.cs" />
     <Compile Include="..\NexusShell.Core\FlowCommands.cs" Link="Core\FlowCommands.cs" />

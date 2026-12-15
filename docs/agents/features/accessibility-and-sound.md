@@ -9,7 +9,7 @@ looks fine but reads badly is a bug.
 |---|---|
 | `Services/ScreenReaderAnnouncer.cs` (`IScreenReaderAnnouncer`) | Speaks text directly: NVDA controller API, JAWS COM API, then UI Automation notification events as a fallback. `Announce(text)`, static `Speak`, `AnnounceCheckbox(item, isChecked)` |
 | `WebTerminal/terminal.html` | Accessible command blocks; detects the active item in TUI menus and posts it (`a…` messages) |
-| `Services/SoundService.cs` (`ISoundService`, `AppSound`) | Short UI sounds; one player per sound so they overlap; key clicks on the thread pool so speech isn't interrupted |
+| `Services/SoundService.cs` (`ISoundService`, `AppSound`) | Short UI sounds; one `MediaPlayer` per sound so they overlap without cutting each other off; played on the UI dispatcher (`BeginInvoke`, never blocking) with per-sound volume and minimum gaps |
 | `Audios/*.wav` | Sound files, copied to the output folder (`Content Include="Audios\*.wav"`) |
 | `Services/NotificationService.cs` (`INotificationService`) | Windows toast when a long command completes |
 | `Views/FlowsManagerWindow.xaml(.cs)` | Reference implementation of an off-screen live region |
@@ -18,7 +18,7 @@ looks fine but reads badly is a bug.
 
 ```xml
 <TextBlock x:Name="LiveRegion" Text="{Binding LiveStatus}"
-           AutomationProperties.LiveSetting="Polite" Width="1" Height="1" Opacity="0"/>
+           AutomationProperties.LiveSetting="Assertive" Width="1" Height="1" Opacity="0"/>
 ```
 
 ```csharp
@@ -27,6 +27,8 @@ var peer = UIElementAutomationPeer.FromElement(LiveRegion) ?? UIElementAutomatio
 peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
 ```
 
+- The Flows window uses `Assertive` because its updates answer the user's own action;
+  use `Polite` for background updates that may wait until the screen reader is quiet.
 - Announce **changes of state** once (started, step 2 of 4, finished, failed), not every
   output line or every keystroke.
 - Use `IScreenReaderAnnouncer.Announce` for things outside a window's own live region

@@ -206,11 +206,12 @@
                          CaretBrush="{Binding TextColor}"
                          TextWrapping="Wrap"
                          AcceptsReturn="False"
+                         MaxHeight="160"
                          VerticalScrollBarVisibility="Auto"
                          PreviewTextInput="CommandInput_PreviewTextInput"
                          TextChanged="CommandInput_TextChanged"
                          AutomationProperties.Name="Command Input"
-                         AutomationProperties.HelpText="Type commands here. Press Tab or Enter to accept suggestions.">
+                         AutomationProperties.HelpText="Type a command and press Enter to run it. Shift+Enter adds a new line. Tab or Enter accepts a suggestion.">
                     <TextBox.InputBindings>
                         <KeyBinding Key="Enter" Command="{Binding SendCommand}" />
                     </TextBox.InputBindings>

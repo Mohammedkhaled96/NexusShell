@@ -12,4 +12,5 @@ source of truth for every agent. Read the feature file it points to before chang
   reports as Blocker, Critical or Major. It is read-only and reports in Sonar's terms.
 - **Plans:** keep the task list to real steps; name the feature file you followed.
 - **UI testing:** follow [docs/agents/testing.md](docs/agents/testing.md) — back up
-  `%AppData%\NexusShell` first, never run install/update/uninstall flows, restore after.
+  `%AppData%\NexusShell` and the Explorer context-menu keys first, never run
+  install/update/uninstall flows, restore both after.

@@ -13,7 +13,7 @@
 #  The default (Linux) image is ../Dockerfile, which only carries an already
 #  published build.
 # ============================================================================
-ARG NEXUSSHELL_VERSION=4.1.1
+ARG NEXUSSHELL_VERSION=4.1.2
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0-windowsservercore-ltsc2022 AS build
 SHELL ["powershell", "-NoLogo", "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue';"]

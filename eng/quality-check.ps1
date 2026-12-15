@@ -117,9 +117,17 @@ function Invoke-TestCheck {
 
 # --- 3. Repository rules ------------------------------------------------------
 
+# In CI the checkout is clean, so comparing with HEAD would always pass. Say so
+# instead of reporting a PASS that checked nothing (CI's locked restore already
+# guards the lock file; Dependabot changes it on purpose).
+function Test-NothingToCompare {
+    return ($env:GITHUB_ACTIONS -eq 'true' -and $BaseRef -eq 'HEAD')
+}
+
 function Test-LockFileUnchanged {
     param([bool]$HasGit)
     if (-not $HasGit) { Add-CheckResult 'App lock file unchanged' 'SKIP' 'not a git work tree'; return }
+    if (Test-NothingToCompare) { Add-CheckResult 'App lock file unchanged' 'SKIP' 'clean CI checkout: nothing to compare (local check)'; return }
     $changed = & git -c core.safecrlf=false diff --name-only $BaseRef -- 'NexusShell.App/packages.lock.json'
     if ($LASTEXITCODE -ne 0) { Add-CheckResult 'App lock file unchanged' 'FAIL' ("git diff against '{0}' failed" -f $BaseRef); return }
     if ($changed) { Add-CheckResult 'App lock file unchanged' 'FAIL' ('NexusShell.App/packages.lock.json differs from {0} (no new runtime packages)' -f $BaseRef) }
@@ -145,8 +153,19 @@ function Test-VersionConsistency {
     }
     $a = $propsMatch.Groups[1].Value
     $b = $issMatch.Groups[1].Value
-    if ($a -eq $b) { Add-CheckResult 'Version files agree' 'PASS' $a }
-    else { Add-CheckResult 'Version files agree' 'FAIL' ('Directory.Build.props {0} vs version.iss {1}' -f $a, $b) }
+    if ($a -ne $b) {
+        Add-CheckResult 'Version files agree' 'FAIL' ('Directory.Build.props {0} vs version.iss {1}' -f $a, $b)
+        return
+    }
+    # The Release workflow publishes packaging/release-notes.md as the GitHub release
+    # notes, so its title must name the version being released.
+    $notesPath = Join-Path $repoRoot 'packaging\release-notes.md'
+    $notesTitle = if (Test-Path -LiteralPath $notesPath) { Get-Content -LiteralPath $notesPath -Encoding UTF8 -TotalCount 1 } else { '' }
+    if ($notesTitle -notmatch ('\bv' + [regex]::Escape($a) + '\b')) {
+        Add-CheckResult 'Version files agree' 'FAIL' ('packaging\release-notes.md title does not name v{0}' -f $a)
+        return
+    }
+    Add-CheckResult 'Version files agree' 'PASS' ('{0} (props, version.iss, release notes)' -f $a)
 }
 
 function Get-CoreSourceFiles {
@@ -182,16 +201,23 @@ function Test-CoreIsPlatformNeutral {
     else { Add-CheckResult 'Core has no WPF/Windows APIs' 'FAIL' ($offenders -join ', ') }
 }
 
-function Remove-MarkdownCode {
+function Remove-CodeFences {
     param([string]$Text)
     $Text = $Text -replace "`r", ''
-    $noFences = [regex]::Replace($Text,'(?ms)^[ \t]*```.*?^[ \t]*```[ \t]*$', '')
-    return [regex]::Replace($noFences, '`[^`\r\n]*`', '')
+    return [regex]::Replace($Text, '(?ms)^[ \t]*```.*?^[ \t]*```[ \t]*$', '')
+}
+
+# Links inside code are not links, so code spans are dropped before links are read.
+function Remove-MarkdownCode {
+    param([string]$Text)
+    return [regex]::Replace((Remove-CodeFences $Text), '`[^`\r\n]*`', '')
 }
 
 function Get-HeadingAnchors {
     param([string]$Path)
-    $text = Remove-MarkdownCode (Get-Content -LiteralPath $Path -Raw -Encoding UTF8)
+    # Only fenced blocks are removed here: inline code in a heading is part of its
+    # anchor ("Unit tests (`NexusShell.Tests`)" -> "unit-tests-nexusshelltests").
+    $text = Remove-CodeFences (Get-Content -LiteralPath $Path -Raw -Encoding UTF8)
     $anchors = New-Object 'System.Collections.Generic.HashSet[string]'
     foreach ($m in [regex]::Matches($text, '(?m)^#{1,6}[ \t]+(.+?)[ \t#]*$')) {
         # GitHub's rule: lower-case, drop punctuation, spaces become hyphens.
@@ -298,6 +324,7 @@ function Invoke-SmellScan {
     param([bool]$HasGit)
     Write-Section ('Smell scan of C# lines changed since {0}' -f $BaseRef)
     if (-not $HasGit) { Add-CheckResult 'Smell scan' 'SKIP' 'not a git work tree'; return }
+    if (Test-NothingToCompare) { Add-CheckResult 'Smell scan' 'SKIP' 'clean CI checkout: nothing to compare (local check)'; return }
     $changed = Get-ChangedCSharpLines
     $findings = @()
     foreach ($entry in $changed) {

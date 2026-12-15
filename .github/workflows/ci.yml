@@ -56,7 +56,9 @@ jobs:
 
       # Repository rules from AGENTS.md: requireAdministrator kept, every
       # NexusShell.Core file linked into the app, no WPF in Core, docs links resolve.
-      # Build and tests run in the steps below.
+      # Build and tests run in the steps below. The lock-file comparison and the
+      # smell scan report SKIP here (a clean checkout has nothing to compare); they
+      # are for local runs, and the locked restore below guards the lock file.
       - name: Repository checks
         shell: powershell
         run: .\eng\quality-check.ps1 -SkipBuild -SkipTests

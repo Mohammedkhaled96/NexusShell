@@ -38,7 +38,9 @@ then the files the catalog names for your task, **before** you change anything.
    verified and what you did not.
 9. **Don't change the developer's machine while testing.** Never run install, update
    or uninstall flows, `winget install/upgrade/uninstall`, or `npm -g` changes to
-   "see if it works". Back up `%AppData%\NexusShell` before UI tests and restore it after.
+   "see if it works". Before UI tests, back up `%AppData%\NexusShell` and the Explorer
+   context-menu registry keys (the app re-points them at whatever exe runs it), and
+   restore both after — the commands are in [testing.md](docs/agents/testing.md).
 10. **Don't commit or push** unless the maintainer asks you to. They test first.
 
 ---
@@ -49,7 +51,7 @@ then the files the catalog names for your task, **before** you change anything.
 dotnet build NexusShell.sln -c Release          # must end with 0 Warning(s), 0 Error(s)
 dotnet test  NexusShell.sln -c Release          # xUnit tests for NexusShell.Core
 powershell -NoProfile -ExecutionPolicy Bypass -File eng\quality-check.ps1   # full local quality gate
-# Run the app without the elevation prompt (development only):
+# Run the app without the elevation prompt (development only; back up first, see testing.md):
 dotnet NexusShell.App\bin\Release\net10.0-windows10.0.19041.0\NexusShell.App.dll
 ```
 

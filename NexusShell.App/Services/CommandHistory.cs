@@ -1,48 +1,18 @@
 using NexusShell.App.Interfaces;
+using NexusShell.Core;
 using System.Collections.Generic;
-using System.Linq;
 namespace NexusShell.App.Services
 {
+    /// <summary>
+    /// The app's command history, shared by every tab. Each tab browses it with its own
+    /// <see cref="CommandHistoryBrowser"/>; both classes are unit-tested in NexusShell.Tests.
+    /// </summary>
     public class CommandHistory : ICommandHistory
     {
-        private readonly List<string> _history = new List<string>();
-        private int _position;
-        public CommandHistory()
-        {
-            _position = 0;
-        }
-        public void Add(string command)
-        {
-            if (!string.IsNullOrWhiteSpace(command) && (_history.Count == 0 || _history.Last() != command))
-            {
-                _history.Add(command);
-            }
-            _position = _history.Count;
-        }
-        public string? GetPrevious()
-        {
-            if (_position > 0)
-            {
-                _position--;
-                return _history[_position];
-            }
-            return _history.FirstOrDefault();
-        }
-        public IEnumerable<string> GetAll()
-        {
-            return _history;
-        }
+        private readonly CommandHistoryBuffer _buffer = new CommandHistoryBuffer();
 
-        public string GetNext()
-        {
-            if (_position < _history.Count - 1)
-            {
-                _position++;
-                return _history[_position];
-            }
-            _position = _history.Count;
-            return string.Empty;
-        }
+        public void Add(string command) => _buffer.Add(command);
+
+        public IReadOnlyList<string> GetAll() => _buffer.Entries;
     }
 }
-

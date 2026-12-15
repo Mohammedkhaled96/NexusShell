@@ -8,7 +8,7 @@
        The installers read packaging/installer/version.iss, which CI checks
        against this value. Bump both together. -->
   <PropertyGroup>
-    <NexusShellVersion>4.1.1</NexusShellVersion>
+    <NexusShellVersion>4.1.2</NexusShellVersion>
     <Version>$(NexusShellVersion)</Version>
     <FileVersion>$(NexusShellVersion).0</FileVersion>
     <AssemblyVersion>$(NexusShellVersion).0</AssemblyVersion>

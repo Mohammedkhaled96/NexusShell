@@ -30,23 +30,28 @@ Architecture:    .NET 10 / WPF / Windows ConPTY / WebView2
 
 WHAT'S NEW IN {AppInfo.VersionShort}
 --------------------------------------------------
-- Authentic Terminal Experience (Input & Output): NexusShell now operates
-  as a true, standards-compliant terminal host. The Command Input box streams
-  raw input directly to PowerShell, CMD, and interactive AI agents/brokers,
-  providing an authentic terminal environment paired with clean, accessible rendering.
-- Shift + Enter Multi-Line Input: Create and draft multi-line commands
-  and scripts directly in the Command Input box before executing.
-- Decoupled, Quiet Typing: Removed UI binding echo loops so your screen
-  reader only announces your typing cleanly without stuttering.
-- Enhanced Screen Navigation: Reliable escape and cancellation handling
-  in interactive command-line sessions.
-- Dynamic PowerShell Autocompletion: High-speed, out-of-process runspace
-  providing authentic parameter and path suggestions.
-- Isolated Audio Feedback: Typing sounds run on background threads
-  to ensure they never clip or interrupt screen reader speech.
+- Flows manager, rebuilt: install, update and uninstall 33 developer tools
+  in 6 categories, or run quick system checks. Each tool shows whether it is
+  installed and its version; progress and results are announced.
+- Shift + Enter now starts a new line in the Command Input box at the
+  prompt; Enter runs all the lines in order. Up and Down move between the
+  lines, and Down past your newest command brings back what you were typing.
+- Terminal fixes: the output follows new text only while you are at the
+  bottom, switching shell starts a clean view, commands complete reliably,
+  pasted text reaches a running program, and Find in Output (Ctrl + F) opens.
+- Ctrl + T, Ctrl + O, Ctrl + L and F5 keep working with your own shortcuts,
+  and Settings apply as soon as you press Save.
+- Alias, Snippet and SSH managers save deletions and ask before closing
+  with unsaved changes.
+- Lists announce item names, the API Tester marks a 404 as a failure, and
+  API Tester secrets are encrypted at rest.
 
 CONTINUED IN {AppInfo.VersionShort}
 --------------------------------------------------
+- Authentic terminal streaming to PowerShell, CMD, WSL and interactive CLIs,
+  with the selected menu item announced as you move.
+- Dynamic PowerShell autocompletion with positional speech feedback.
+- Quiet typing and subtle sound cues that never cut each other off.
 - Clean, accessible HTML command blocks rendered in WebView2 with xterm.js.
 - Bilingual & RTL Arabic layout support with preserved reading order.
 - Integrated AI assistance (Groq) and built-in HTTP API Tester.

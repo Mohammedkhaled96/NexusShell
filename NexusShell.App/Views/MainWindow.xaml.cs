@@ -221,6 +221,126 @@ namespace NexusShell.App.Views
             }
         }
 
+        /// <summary>
+        /// Puts a line break at the caret (replacing any selection). The box doesn't accept
+        /// Return itself, so plain Enter always sends; line breaks reach the shell as Enter
+        /// presses (see <c>TerminalSession.WriteInput</c>), so the lines run in order.
+        /// </summary>
+        private void InsertLineBreak()
+        {
+            int start = CommandInput.SelectionStart;
+            CommandInput.SelectedText = Environment.NewLine;
+            CommandInput.CaretIndex = start + Environment.NewLine.Length;
+            // TextChanged ran while the break was still selected, so it asked for
+            // completions at the old caret (the previous line's word). Drop that request.
+            _viewModel.CloseSuggestions();
+        }
+
+        /// <summary>
+        /// Keys in the command box at the idle shell prompt (no command running). Sets
+        /// <c>e.Handled</c> when it acts; other keys are left to the box.
+        /// </summary>
+        private void HandleIdlePromptKey(KeyEventArgs e)
+        {
+            // Shift+Enter starts a new line (a multi-line command or script), also with
+            // the suggestion list open: the list closes and the word stays as typed.
+            if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Shift)
+            {
+                e.Handled = true;
+                InsertLineBreak();
+                return;
+            }
+
+            if (_viewModel.IsSuggestionsOpen && _viewModel.Suggestions.Count > 0)
+            {
+                HandleSuggestionListKey(e);
+                return;
+            }
+
+            bool plain = Keyboard.Modifiers == ModifierKeys.None;
+            switch (e.Key)
+            {
+                case Key.Enter: // Key.Return is the same key
+                    if (_viewModel.SendCommand.CanExecute(null))
+                    {
+                        e.Handled = true;
+                        _viewModel.SendCommand.Execute(null);
+                    }
+                    break;
+                case Key.Tab:
+                    e.Handled = true;
+                    FocusTerminalOutput();
+                    break;
+                // In a multi-line draft Up and Down move between its lines; they recall
+                // history only from its first or last line, as PowerShell does.
+                case Key.Up when plain && IsCaretOnFirstLine():
+                    ShowHistoryEntry(_viewModel.PreviousCommand, e);
+                    break;
+                case Key.Down when plain && IsCaretOnLastLine():
+                    ShowHistoryEntry(_viewModel.NextCommand, e);
+                    break;
+            }
+        }
+
+        private void ShowHistoryEntry(ICommand command, KeyEventArgs e)
+        {
+            if (!command.CanExecute(null)) return;
+            e.Handled = true;
+            command.Execute(null);
+            CommandInput.CaretIndex = CommandInput.Text.Length;
+        }
+
+        // Logical lines (line breaks typed with Shift+Enter), not lines made by wrapping.
+        private bool IsCaretOnFirstLine()
+        {
+            int caret = CommandInput.CaretIndex;
+            return caret == 0 || CommandInput.Text.LastIndexOf('\n', caret - 1) < 0;
+        }
+
+        private bool IsCaretOnLastLine() =>
+            CommandInput.Text.IndexOf('\n', CommandInput.CaretIndex) < 0;
+
+        /// <summary>Keys while the completion list is open at the idle prompt.</summary>
+        private void HandleSuggestionListKey(KeyEventArgs e)
+        {
+            switch (e.Key)
+            {
+                case Key.Down:
+                    e.Handled = true;
+                    MoveSuggestion(+1);
+                    break;
+                case Key.Up:
+                    e.Handled = true;
+                    MoveSuggestion(-1);
+                    break;
+                case Key.Tab:
+                case Key.Enter:
+                    e.Handled = true;
+                    _viewModel.ApplySelectedSuggestion(_viewModel.SelectedSuggestion);
+                    CommandInput.Text = _viewModel.CurrentCommand;
+                    CommandInput.CaretIndex = CommandInput.Text.Length;
+                    break;
+                case Key.Escape:
+                    e.Handled = true;
+                    _viewModel.IsSuggestionsOpen = false;
+                    break;
+            }
+        }
+
+        private void MoveSuggestion(int step)
+        {
+            var suggestions = _viewModel.Suggestions;
+            int idx = _viewModel.SelectedSuggestion != null
+                ? suggestions.IndexOf(_viewModel.SelectedSuggestion)
+                : (step > 0 ? -1 : 0);
+            idx = (idx + step + suggestions.Count) % suggestions.Count;
+            var item = suggestions[idx];
+            _viewModel.SelectedSuggestion = item;
+            _viewModel.ScreenReaderAnnouncer.Announce($"{item.ListItemText}, {idx + 1} of {suggestions.Count}");
+            SuggestionList.SelectedIndex = idx;
+            SuggestionList.ScrollIntoView(item);
+        }
+
         private static bool IsCaretKey(Key key) =>
             key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown;
 
@@ -326,87 +446,8 @@ namespace NexusShell.App.Views
                 }
                 else
                 {
-                    // ── Idle Shell Prompt with Authentic Dynamic PowerShell Completions ──
-                    if (_viewModel.IsSuggestionsOpen && _viewModel.Suggestions.Count > 0)
-                    {
-                        if (e.Key == Key.Down)
-                        {
-                            e.Handled = true;
-                            int idx = _viewModel.SelectedSuggestion != null ? _viewModel.Suggestions.IndexOf(_viewModel.SelectedSuggestion) : -1;
-                            idx = (idx + 1) % _viewModel.Suggestions.Count;
-                            var item = _viewModel.Suggestions[idx];
-                            _viewModel.SelectedSuggestion = item;
-                            _viewModel.ScreenReaderAnnouncer.Announce($"{item.ListItemText}, {idx + 1} of {_viewModel.Suggestions.Count}");
-                            SuggestionList.SelectedIndex = idx;
-                            SuggestionList.ScrollIntoView(item);
-                            return;
-                        }
-                        else if (e.Key == Key.Up)
-                        {
-                            e.Handled = true;
-                            int idx = _viewModel.SelectedSuggestion != null ? _viewModel.Suggestions.IndexOf(_viewModel.SelectedSuggestion) : 0;
-                            idx = (idx - 1 + _viewModel.Suggestions.Count) % _viewModel.Suggestions.Count;
-                            var item = _viewModel.Suggestions[idx];
-                            _viewModel.SelectedSuggestion = item;
-                            _viewModel.ScreenReaderAnnouncer.Announce($"{item.ListItemText}, {idx + 1} of {_viewModel.Suggestions.Count}");
-                            SuggestionList.SelectedIndex = idx;
-                            SuggestionList.ScrollIntoView(item);
-                            return;
-                        }
-                        else if (e.Key == Key.Tab || e.Key == Key.Enter || e.Key == Key.Return)
-                        {
-                            e.Handled = true;
-                            _viewModel.ApplySelectedSuggestion(_viewModel.SelectedSuggestion);
-                            CommandInput.Text = _viewModel.CurrentCommand;
-                            CommandInput.CaretIndex = CommandInput.Text.Length;
-                            return;
-                        }
-                        else if (e.Key == Key.Escape)
-                        {
-                            e.Handled = true;
-                            _viewModel.IsSuggestionsOpen = false;
-                            return;
-                        }
-                    }
-                    else
-                    {
-                        // At the idle shell prompt: Enter sends command on a SINGLE press
-                        if (e.Key == Key.Enter || e.Key == Key.Return)
-                        {
-                            if (_viewModel.SendCommand.CanExecute(null))
-                            {
-                                e.Handled = true;
-                                _viewModel.SendCommand.Execute(null);
-                                return;
-                            }
-                        }
-                        else if (e.Key == Key.Tab)
-                        {
-                            e.Handled = true;
-                            FocusTerminalOutput();
-                            return;
-                        }
-                        else if (e.Key == Key.Up)
-                        {
-                            if (_viewModel.PreviousCommand.CanExecute(null))
-                            {
-                                e.Handled = true;
-                                _viewModel.PreviousCommand.Execute(null);
-                                CommandInput.CaretIndex = CommandInput.Text.Length;
-                                return;
-                            }
-                        }
-                        else if (e.Key == Key.Down)
-                        {
-                            if (_viewModel.NextCommand.CanExecute(null))
-                            {
-                                e.Handled = true;
-                                _viewModel.NextCommand.Execute(null);
-                                CommandInput.CaretIndex = CommandInput.Text.Length;
-                                return;
-                            }
-                        }
-                    }
+                    HandleIdlePromptKey(e);
+                    if (e.Handled) return;
                 }
             }
 

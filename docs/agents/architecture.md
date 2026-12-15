@@ -58,7 +58,11 @@ line to `NexusShell.App.csproj` (keep the list sorted), and add tests in
   each terminal tab gets its own **transient** `ITerminalSession`; most windows and
   their view models are transient.
 - A named `HttpClient` (`"groq"`) with resilience handlers is used by `AIService`.
-- `DispatcherUnhandledException` logs unexpected UI exceptions.
+- `DispatcherUnhandledException` logs an unexpected UI exception as fatal, shows a
+  message and shuts the app down — so every expected failure must be caught where it
+  happens.
+- At start-up the Explorer context menu ("Open in NexusShell", `HKCU\Software\Classes\Directory\…`)
+  is synced with the `EnableDirectoryContext` setting and the current executable path.
 - A class handler for `ButtonBase.ClickEvent` plays the click sound for every button
   in every window, so new buttons get it for free.
 - `MainWindow` registers the system-wide **Ctrl+`** hotkey (`RegisterHotKey`, Quake
@@ -90,9 +94,9 @@ windows on demand).
 
 | Thread | Who runs there | Rule |
 |---|---|---|
-| UI (Dispatcher) | Views, view models, `ObservableCollection` changes | Never block it: no `.Result`, `.Wait()`, `Thread.Sleep`, synchronous I/O or process waits. |
+| UI (Dispatcher) | Views, view models, `ObservableCollection` changes, sound playback (`SoundService` posts each sound with `BeginInvoke`; `MediaPlayer` needs the UI thread) | Never block it: no `.Result`, `.Wait()`, `Thread.Sleep`, synchronous I/O or process waits. |
 | ConPTY reader thread | `TerminalSession.ReadOutputLoop` | Raises output events; subscribers marshal to the UI with `Dispatcher.BeginInvoke`. |
-| Thread pool | `async` service work (HTTP, flows, file I/O), `KeyType` sound | Use `async`/`await` and `CancellationToken`; `ConfigureAwait(false)` in services that don't touch UI. |
+| Thread pool | `async` service work (HTTP, flows, file I/O) | Use `async`/`await` and `CancellationToken`; `ConfigureAwait(false)` in services that don't touch UI. |
 
 `IProgress<T>` created on the UI thread (e.g. in `FlowsManagerViewModel`) marshals
 progress back to the UI automatically.

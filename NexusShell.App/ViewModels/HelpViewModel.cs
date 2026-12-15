@@ -182,10 +182,12 @@ namespace NexusShell.App.ViewModels
 "  read the output line by line.\n" +
 "- Quiet, Decoupled Typing: Command input is decoupled from the UI echo loop,\n" +
 "  ensuring your screen reader only announces your typing naturally.\n" +
-"- Multi-Line Input: Press Shift + Enter in the Command Input box to create\n" +
-"  clean multi-line commands, scripts, or queries before submitting.\n" +
+"- Multi-Line Input: At the prompt, press Shift + Enter in the Command Input\n" +
+"  box to start a new line; Enter runs all the lines in order.\n" +
 "- History Navigation: Up and Down arrow keys cycle through previous commands\n" +
-"  with instant direct speech announcement of the loaded command.\n" +
+"  with instant direct speech announcement of the loaded command. In a\n" +
+"  multi-line command they move between its lines first, and Down past the\n" +
+"  newest command brings back what you were typing.\n" +
 "\n" +
 "[ Authentic Terminal Streaming & Interactive Agents ]\n" +
 "- Direct Shell & Agent Interactivity: The Command Input box operates as\n" +
@@ -203,8 +205,8 @@ namespace NexusShell.App.ViewModels
 "\n" +
 "[ Isolated Audio Feedback ]\n" +
 "- Subtle sound cues provide spatial orientation without clipping.\n" +
-"- Typing clicks (KeyType) execute on dedicated background threads to ensure\n" +
-"  they never duck or clip speech synthesizer output.\n" +
+"- Each sound has its own player, so typing clicks never cut off another\n" +
+"  sound, and they are kept quiet so speech stays clear.\n" +
 "\n" +
 "[ Bilingual & RTL Support ]\n" +
 "- Terminal output lines are dynamically processed for Directionality (dir=\"auto\").\n" +

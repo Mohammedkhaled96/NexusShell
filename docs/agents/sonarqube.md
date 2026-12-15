@@ -44,6 +44,9 @@ compile; the normal CI workflow still enforces 0 warnings.
 
 Exclusions: `WebTerminal/xterm.js` (third-party), `bin/`, `obj/`. Coverage is measured
 on `NexusShell.Core` only — the WPF app is checked by hand ([testing.md](testing.md)).
+The Core sources are compiled by two projects (Core itself, and the app as linked
+files); if the scanner warns that a file belongs to more than one project, that is
+expected — check that Core's issues still appear once.
 
 ## Why there is no SonarLint/SonarAnalyzer package in the projects
 

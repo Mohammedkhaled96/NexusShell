@@ -18,6 +18,8 @@ regression-sensitive area of the app — change it in small steps and test by ha
 | `NexusShell.Core/PromptScan.cs` | Prompt recognition (`PromptDetect`, `LooksLikePrompt`, `StripForPromptScan`), cmd start arguments |
 | `Services/PowerShellCompletionService.cs` | Real PowerShell tab completion from a background runspace |
 | `Services/SuggestionService.cs`, `Services/CommandHistory.cs` | Command suggestions and history |
+| `NexusShell.Core/CommandHistoryBuffer.cs` | The shared history (`CommandHistoryBuffer`) and each tab's Up / Down browsing with its unsent draft (`CommandHistoryBrowser`) — tested in `CommandHistoryBufferTests` |
+| `NexusShell.Core/CommandLabel.cs` | A command block's label (first line + line count for a multi-line command) — tested in `CommandLabelTests` |
 
 ## How it works
 
@@ -26,10 +28,28 @@ regression-sensitive area of the app — change it in small steps and test by ha
   is resolved to its full System32 path. When the folder to open contains `*.dll` files,
   the shell starts in System32 and moves to the folder with `Set-Location` / `cd /d`, so
   those DLLs can't break (`0xc0000142`) or hijack start-up.
-- **Input.** `Enter` sends the input box text with `WriteInput` (UTF-8, short delay,
-  `\r\n`). While a program is running (`IsCommandRunning`), arrows, Tab, Escape,
-  Ctrl+C and typed characters go to the program as raw bytes (`SendRawInput`), so TUIs
-  (`claude`, `agy`, `fzf`, Inquirer menus) work. `Shift+Enter` inserts a new line.
+- **Input.** `Enter` sends the input box text with `WriteInput`: UTF-8 text, a 50 ms
+  pause, then a lone CR — the byte a terminal's Enter key sends. Line breaks inside the
+  text become CR too, because bash reads LF as a second Enter. While a program is
+  running (`IsCommandRunning`), arrows, Space, Backspace, Escape, Enter and Ctrl+C go to
+  the program as raw bytes (`SendRawInput`), and typed characters and pasted text are
+  streamed with `SendRawString`, so TUIs (`claude`, `agy`, `fzf`, Inquirer menus) work.
+  **Tab is the exception:** it applies the selected suggestion, or else moves focus to
+  the output.
+- **Shift+Enter** at the idle prompt inserts a line break (`InsertLineBreak` in
+  `MainWindow.xaml.cs`; the box keeps `AcceptsReturn="False"` so plain Enter always
+  sends, and grows up to `MaxHeight` before it scrolls). It is checked before the
+  suggestion list, so it works with the list open (the list closes, and the pending
+  completion request is dropped with `MainViewModel.CloseSuggestions`). Sending turns
+  each line break into an Enter press, so the lines run one after another — the same
+  path as File > Open Script. The block is labelled by `CommandLabel.For`.
+- **History.** Up / Down at the idle prompt (no modifier keys) recall history only when
+  the caret is on the draft's first / last logical line; otherwise the box moves between
+  lines. The commands are shared by all tabs (`ICommandHistory`, a singleton); each tab
+  browses them with its own `CommandHistoryBrowser`, which keeps the unsent draft when
+  browsing begins and gives it back when Down passes the newest command. If the box no
+  longer shows the recalled command (edited or retyped), Up keeps that text as the new
+  draft and Down leaves it alone; Down with nothing recalled does nothing.
 - **Aliases.** When the whole command equals an alias trigger (ignoring case) it is
   replaced by the alias command before it is sent.
 - **Output.** The reader thread decodes UTF-8 statefully and raises
@@ -57,9 +77,11 @@ regression-sensitive area of the app — change it in small steps and test by ha
 - **Change prompt detection:** change `PromptScan` in Core and add cases to
   `PromptScanTests` first (prompts from PowerShell, cmd, WSL, wrapped prompts, and lines
   that must *not* count, such as program output ending in `>`).
-- **Add a key while a program runs:** route it in `MainWindow.xaml.cs` to
-  `SendRawInput` with the exact VT bytes (Up `ESC [ A`, Down `ESC [ B`, Enter `\r`,
-  Escape `ESC`, Tab `\t`, Backspace `0x08`, Ctrl+C `0x03`).
+- **Add a key while a program runs:** route it in `MainWindow.xaml.cs` (the
+  `IsCommandRunning` branch of the key handler) to `SendRawInput` with the exact bytes
+  the existing keys use: Up `ESC [ A`, Down `ESC [ B`, Right `ESC [ C`, Left `ESC [ D`,
+  Enter `0x0D`, Escape `0x1B`, Space `0x20`, Backspace `0x08`, Ctrl+C `0x03`. Keep Tab's
+  current meaning (suggestion / focus to output) unless you change it on purpose.
 - **Add a page ↔ C# message:** add a one-letter type in `terminal.html` and in
   `TerminalView.OnWebMessageReceived`, and list it in [architecture](../architecture.md#talking-to-the-terminal-renderer-webview2).
 

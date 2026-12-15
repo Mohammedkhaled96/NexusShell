@@ -20,7 +20,10 @@ Windows user and system variables are not changed.
   changing machine-wide values (the app runs elevated), and broadcast
   `WM_SETTINGCHANGE` so other apps notice.
 - Never log variable values (they often hold tokens).
-- Validate names (no `=`, not empty).
+- Validate names before calling `SetEnvironmentVariable`. Today only empty names are
+  rejected (`AddEditEnvViewModel`); a name with `=` fails inside `EnvEditorViewModel`'s
+  generic catch. New code should reject `=` (and leading/trailing spaces) with a clear
+  message.
 
 ## Verify
 

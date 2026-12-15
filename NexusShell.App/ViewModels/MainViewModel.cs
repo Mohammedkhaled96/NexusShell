@@ -123,6 +123,17 @@ namespace NexusShell.App.ViewModels
             }
         }
 
+        /// <summary>
+        /// Closes the suggestion list and drops any completion request still in flight, so
+        /// a request made for the text before an edit cannot reopen the list.
+        /// </summary>
+        public void CloseSuggestions()
+        {
+            _completionCts?.Cancel();
+            IsSuggestionsOpen = false;
+            Suggestions.Clear();
+        }
+
         public void ApplySelectedSuggestion(CompletionItem? item)
         {
             if (item == null) return;

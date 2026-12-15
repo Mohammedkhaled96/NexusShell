@@ -24,6 +24,8 @@ namespace NexusShell.App.ViewModels
     {
         private readonly ITerminalSession _terminal;
         private readonly ICommandHistory _history;
+        // This tab's Up / Down position in the shared history, and its unsent draft.
+        private readonly CommandHistoryBrowser _historyBrowser;
         private readonly ILogger _logger;
         private readonly IConfigManager _configManager;
         private readonly IAIService _aiService;
@@ -161,6 +163,7 @@ namespace NexusShell.App.ViewModels
             _workingDirectory = workingDirectory;
             _terminal = terminal;
             _history = history;
+            _historyBrowser = new CommandHistoryBrowser(history.GetAll());
             _logger = logger;
             _configManager = configManager;
             _aiService = aiService;
@@ -174,8 +177,10 @@ namespace NexusShell.App.ViewModels
 
             SendCommand = new RelayCommand(ExecuteSendCommand);
             CloseTabCommand = new RelayCommand(_ => CloseRequested?.Invoke(this));
-            PreviousCommand = new RelayCommand(_ => CurrentCommand = _history.GetPrevious() ?? CurrentCommand);
-            NextCommand = new RelayCommand(_ => CurrentCommand = _history.GetNext() ?? string.Empty);     
+            // Null means there is no command that way: the box keeps what it has, so Down
+            // on an unsent draft never clears it (see CommandHistoryBrowser).
+            PreviousCommand = new RelayCommand(_ => CurrentCommand = _historyBrowser.Previous(CurrentCommand) ?? CurrentCommand);
+            NextCommand = new RelayCommand(_ => CurrentCommand = _historyBrowser.Next(CurrentCommand) ?? CurrentCommand);
             StopCommand = new RelayCommand(_ => StopCurrentExecution());
             RefreshCommand = new RelayCommand(_ => 
             {
@@ -590,6 +595,7 @@ namespace NexusShell.App.ViewModels
             CurrentCommand = string.Empty;
 
             _history.Add(command);
+            _historyBrowser.Reset();
 
             if (command.Equals("cls", StringComparison.OrdinalIgnoreCase) || command.Equals("clear", StringComparison.OrdinalIgnoreCase))
             {
@@ -598,7 +604,7 @@ namespace NexusShell.App.ViewModels
             }
             else
             {
-                BeginCommand(command, command);
+                BeginCommand(CommandLabel.For(command), command);
             }
         }
 

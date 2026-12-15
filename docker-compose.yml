@@ -29,7 +29,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        NEXUSSHELL_VERSION: ${NEXUSSHELL_VERSION:-4.1.1}
+        NEXUSSHELL_VERSION: ${NEXUSSHELL_VERSION:-4.1.2}
     command: ["extract"]
     volumes:
       # Created on the host if missing. ./out is already in .gitignore.
@@ -70,6 +70,6 @@ services:
       context: .
       dockerfile: docker/Dockerfile.build
       args:
-        NEXUSSHELL_VERSION: ${NEXUSSHELL_VERSION:-4.1.1}
+        NEXUSSHELL_VERSION: ${NEXUSSHELL_VERSION:-4.1.2}
     volumes:
       - ./out:C:\out

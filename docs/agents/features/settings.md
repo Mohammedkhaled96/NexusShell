@@ -9,7 +9,7 @@
 | `Models/AppSettings.cs` | The whole settings model (profiles, AI, aliases, snippets, SSH, themes, display, shortcuts, update check) with defaults |
 | `Services/ConfigManager.cs` (`IConfigManager`) | `Load()` / `Save(settings)` for `%AppData%\NexusShell\settings.json`; DPAPI for the API key; atomic save; corrupt-file recovery |
 | `Services/SecretProtector.cs` | DPAPI (`CurrentUser`) protect/unprotect with a recognisable prefix |
-| `Services/RegistryManager.cs` | Explorer context menu ("Open NexusShell here"), file handler, run at startup |
+| `Services/RegistryManager.cs` | Explorer context menu ("Open in NexusShell", `HKCU\Software\Classes\Directory\shell\NexusShell` and `Directory\Background\shell\NexusShell`), file handler, run at startup |
 | `ViewModels/SettingsViewModel.cs`, `Views/SettingsWindow.xaml(.cs)` | The Settings window |
 | `NexusShell.App/settings.json` | Shipped defaults (empty API key — never commit a real key) |
 
@@ -32,7 +32,10 @@
 - Never rename or remove a saved property without a migration in `ConfigManager.Load`.
 - `Save` must stay atomic (temp file + replace). Don't write `settings.json` from
   anywhere but `ConfigManager`.
-- Registry writes happen only from explicit user actions (Integration category).
+- Registry writes follow the user's choices in the Integration category. Note that
+  every start-up syncs the Explorer context-menu keys with `EnableDirectoryContext`
+  (on by default) **and the running executable's path** — so starting a development
+  build re-points the menu at that build (see [testing](../testing.md)).
 - Defaults must be safe for a first run with no network and no API key.
 
 ## Verify

@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ NexusShell v4.1.1
+# ⚡ NexusShell v4.1.2
 
 ### The Modern, Accessible, AI-Powered Windows Terminal
 
@@ -21,32 +21,42 @@
 
 ---
 
-## 🚀 What's New in v4.1.1?
+## 🚀 What's New in v4.1.2?
 
-Version 4.1.1 elevates NexusShell into a true, standards-compliant terminal host—combining real-time ConPTY input streaming for modern AI agents and CLI tools, dynamic PowerShell autocompletion, multi-line command drafting, and isolated background audio.
+Version 4.1.2 is a quality release: a rebuilt Flows manager, fourteen fixes across the terminal, shortcuts, managers and accessibility, safer flow execution, and a test suite and quality gate behind every change.
 
 ---
 
-### 🖥️ 1. Authentic Terminal Experience (Input & Output Streaming)
-NexusShell now operates as a true, standards-compliant terminal host. The Command Input box streams raw input, navigation keys, and control sequences directly to PowerShell, CMD, and interactive AI agents/brokers (such as `agy`, `claude`, `inquirer`, and `fzf`), providing an authentic terminal environment paired with clean, accessible rendering.
+### 🧰 1. Flows manager, rebuilt
+Install, update and uninstall 33 developer tools in 6 categories (Git, Node.js, Python, AI CLIs, cloud CLIs and more), or run quick system checks. Each tool shows whether it is installed and which version. Search, **Show commands**, progress you can follow with **Stop**, a step log that shows PowerShell errors and warnings, **Type in terminal**, and your own flows in `flows.json`.
 
-* **Live Interactive CLI & TUI Speech:** As you navigate interactive CLI menus, model pickers, slash commands, or checkboxes using the **Arrow Keys**, NexusShell automatically extracts and announces the active selection in real time for NVDA, JAWS, and Narrator.
+### 🖥️ 2. Terminal
+* **`Shift + Enter` now starts a new line** in the Command Input box at the prompt; `Enter` runs all the lines in order. Up and Down move between the lines, and Down past your newest command brings back what you were typing.
+* The output view follows new text only while you are at the bottom, so you can read back without being pulled down.
+* Switching shell starts a clean view numbered from Command 1; output that arrives before a command block starts is no longer lost.
+* Commands complete even when the shell already had child processes, and text pasted while a program runs reaches that program.
+* **Find in Output** (`Ctrl + F`) opens.
 
-### ⚡ 2. Dynamic PowerShell Autocompletion
-Powered by a high-speed, out-of-process PowerShell runspace (`PowerShellCompletionService`) that queries native `CommandCompletion` in real time.
+### ⌨️ 3. Shortcuts, settings and managers
+* `Ctrl + T`, `Ctrl + O`, `Ctrl + L` and `F5` keep working after your own shortcuts load.
+* Settings apply as soon as you press **Save**.
+* The Alias, Snippet and SSH managers save deletions and ask before closing with unsaved changes.
+* New installs get an `ll` alias that works in PowerShell (`Get-ChildItem -Force`). If you are upgrading, your `ll` still runs `ls -la`; change it in the Alias Manager if you use PowerShell.
 
-* **Accessible Suggestion Navigation:** Browse authentic command, cmdlet, parameter, and file path suggestions using **Up/Down Arrows** with clear positional speech feedback (e.g., `"Item, 1 of 12"`), and press **Tab** or **Enter** to apply or **Escape** to dismiss.
+### ♿ 4. Accessibility and messages
+* Lists announce item names instead of internal type names.
+* No blocking box before the update check; the API Tester marks a 404 as a failure; Ask AI keeps its dialog open when the request is empty.
 
-### ✍️ 3. `Shift + Enter` Multi-Line Input & Quiet Decoupled Typing
-* **Multi-Line Command Drafting:** Press `Shift + Enter` in the Command Input box to draft and edit multi-line commands, scripts, or queries cleanly before pressing `Enter` to execute.
-* **Decoupled, Quiet Typing:** Removed UI binding echo loops so your screen reader announces your typing naturally without stuttering or repetition.
-* **Enhanced Session Navigation:** Reliable escape, dismissal, and cancellation handling in interactive command-line sessions.
+### 🔒 5. Security and quality
+* API Tester tokens, passwords and secret variables are encrypted at rest with Windows DPAPI.
+* Flows start system tools by their full path and run in your profile folder.
+* The Groq `auto` model is chosen from the models your key can use.
+* 188 unit tests, a local quality gate and SonarQube analysis support; contributor and AI-agent instructions in [`AGENTS.md`](AGENTS.md).
 
-### 🔊 4. Isolated Audio Feedback
-* **Non-Interrupting Sound Engine:** Typing clicks (`KeyType`) and status chimes run on dedicated background threads so they never duck, clip, or interrupt screen reader speech synthesis.
-
-### 🎵 5. Non-Intrusive Sound Effects
-Dynamic sound cues play on command execution, output updates, and opening/closing windows. These clicks and chimes are subtle, fast, and volume-scaled, providing valuable spatial awareness without interfering with speech synthesizers.
+### ✨ Still in 4.1.x
+* Authentic terminal streaming to PowerShell, CMD, WSL and interactive CLIs (`agy`, `claude`, `fzf`, Inquirer menus), with the selected menu item announced as you move.
+* Dynamic PowerShell autocompletion with positional speech feedback (`"Item, 1 of 12"`).
+* Quiet typing for screen readers, and subtle, volume-scaled sound cues that never cut each other off.
 
 ---
 
@@ -102,7 +112,7 @@ docker run --rm mohammedkhaledmahmoud/nexusshell:latest version  # print the ver
 docker run --rm mohammedkhaledmahmoud/nexusshell:latest help     # usage
 ```
 
-**Tags:** `latest`, or a release such as `4.1.1`. For anything you intend to keep,
+**Tags:** `latest`, or a release such as `4.1.2`. For anything you intend to keep,
 pin the digest instead — a tag can be moved, a digest cannot:
 
 ```powershell
