@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Shell scripts run inside the Linux image: keep LF even on Windows checkouts
+# (core.autocrlf=true would give them CRLF, and the "#!/bin/sh\r" shebang fails).
+*.sh text eol=lf
